@@ -96,3 +96,59 @@ def random_pose(base_pose, joint_limits, rng=None, jitter=None):
     for j, d in (jitter or {}).items():
         pose[j - 1] = float(np.clip(pose[j - 1] + rng.uniform(-d, d), 0, 180))
     return [int(round(v)) for v in pose]
+
+
+def label_existing(session_dir, class_name, start=None, end=None, largest_only=True,
+                   overwrite=False, cfg=None, classes=None):
+    """이미 찍은 사진에 라벨 초안을 나중에 붙인다 (찍을 때 [현재 물체]를 고르지 않은 경우).
+
+    session_dir : dataset/session_... 폴더
+    class_name  : 붙일 클래스 (예: "vinyl"). 이 범위의 사진에 이 물체만 찍혀 있어야 한다
+    start, end  : 사진 번호 범위 (예: 1, 120 → 00001.jpg ~ 00120.jpg). None이면 전체
+    largest_only: 사진마다 가장 큰 상자 하나만 라벨로 저장
+    overwrite   : 이미 라벨 파일이 있는 사진도 덮어쓸지
+    돌려주는 값: (라벨을 쓴 사진 수, 상자를 못 찾은 사진 이름 목록)
+    """
+    from object_tracker import CONFIG, make_detector, load_pose_config
+    classes = list(classes or CLASSES)
+    c = dict(CONFIG)
+    c.update(load_pose_config())
+    c.update(cfg or {})
+    c["detector"] = c.get("detector") if c.get("detector") in ("contrast", "table") else "contrast"
+    det = make_detector(c)
+    img_dir = os.path.join(session_dir, "images")
+    lbl_dir = os.path.join(session_dir, "labels")
+    os.makedirs(lbl_dir, exist_ok=True)
+    written, missed = 0, []
+    for name in sorted(os.listdir(img_dir)):
+        if not name.endswith(".jpg"):
+            continue
+        num = int(os.path.splitext(name)[0])
+        if (start is not None and num < start) or (end is not None and num > end):
+            continue
+        lbl = os.path.join(lbl_dir, os.path.splitext(name)[0] + ".txt")
+        if os.path.exists(lbl) and not overwrite:
+            continue
+        frame = cv.imread(os.path.join(img_dir, name))
+        dets = det.detect(frame)
+        if largest_only and dets:
+            dets = [max(dets, key=lambda d: d["area"])]
+        if not dets:
+            missed.append(name)
+            continue
+        H, W = frame.shape[:2]
+        with open(lbl, "w") as f:
+            f.write("\n".join(to_yolo_lines(dets, classes.index(class_name), W, H)) + "\n")
+        written += 1
+    return written, missed
+
+
+def dataset_summary(root="dataset"):
+    """세션별 사진 수와 라벨 파일 수를 출력한다."""
+    for s in sorted(os.listdir(root)):
+        d = os.path.join(root, s)
+        if not os.path.isdir(os.path.join(d, "images")):
+            continue
+        n_img = len([n for n in os.listdir(os.path.join(d, "images")) if n.endswith(".jpg")])
+        lbls = [n for n in os.listdir(os.path.join(d, "labels")) if n.endswith(".txt") and n != "classes.txt"]
+        print("%s: 사진 %d장, 라벨 %d개" % (s, n_img, len(lbls)))
