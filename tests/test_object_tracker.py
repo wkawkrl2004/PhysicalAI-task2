@@ -150,6 +150,52 @@ def test_save_load_pose(tmp="obs_pose_test.json"):
     print("자세 저장/불러오기: 정상")
 
 
+def _det(x, y, cls, score, size=60):
+    return {"box": (x - size // 2, y - size // 2, size, size), "center": (x, y),
+            "area": size * size, "score": score, "cls": cls}
+
+
+def test_prefers_higher_score_target():
+    # 큰 우유곽(비닐로 잘못 본 낮은 점수)과 작은 비닐(높은 점수)이 같이 있으면 비닐을 골라야 한다
+    from object_tracker import TargetTracker
+    t = TargetTracker(CONFIG)
+    t.update([_det(100, 100, "vinyl", 0.45, size=150), _det(400, 300, "vinyl", 0.85)])
+    assert abs(t.center[0] - 400) < 1, t.center
+    print("점수 높은 목표 선택: 정상")
+
+
+def test_switches_from_wrong_lock():
+    # 우유곽에 먼저 고정된 뒤 진짜 비닐이 나타나면 몇 프레임 뒤 비닐로 바꿔야 한다
+    from object_tracker import TargetTracker
+    t = TargetTracker(CONFIG)
+    for _ in range(3):
+        t.update([_det(100, 100, "vinyl", 0.45, size=150)])
+    assert abs(t.center[0] - 100) < 1
+    n = 0
+    while abs(t.center[0] - 400) > 1 and n < 20:
+        t.update([_det(100, 100, "vinyl", 0.45, size=150), _det(400, 300, "vinyl", 0.85)])
+        n += 1
+    assert abs(t.center[0] - 400) < 1, t.center
+    assert n == CONFIG["switch_frames"], n
+    # 비슷한 점수의 다른 물체로는 함부로 바꾸지 않아야 한다
+    for _ in range(20):
+        t.update([_det(400, 300, "vinyl", 0.85), _det(100, 100, "vinyl", 0.80)])
+    assert abs(t.center[0] - 400) < 1, t.center
+    print("잘못 고정된 목표에서 %d프레임 뒤 전환, 비슷한 점수로는 유지: 정상" % n)
+
+
+def test_drops_low_score_target():
+    from object_tracker import TargetTracker
+    t = TargetTracker(CONFIG)
+    t.update([_det(100, 100, "vinyl", 0.45)])
+    for _ in range(10):
+        if not t.locked:
+            break
+        t.update([_det(100, 100, "vinyl", 0.1)])
+    assert not t.locked
+    print("점수가 계속 낮은 목표 해제: 정상")
+
+
 def test_onnx_model_if_available():
     # 학습한 모델이 있으면 검출 확인: WRIST_MODEL=경로/best.onnx WRIST_IMAGE=경로/사진 로 실행
     path, img_path = os.environ.get("WRIST_MODEL"), os.environ.get("WRIST_IMAGE")
@@ -174,5 +220,8 @@ if __name__ == "__main__":
     test_color_paper_ignored()
     test_gray_table_white_blue_object()
     test_save_load_pose()
+    test_prefers_higher_score_target()
+    test_switches_from_wrong_lock()
+    test_drops_low_score_target()
     test_onnx_model_if_available()
     print("모든 테스트 통과")

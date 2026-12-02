@@ -71,6 +71,9 @@ CONFIG = {
     "max_jump": 150,           # 프레임 사이 목표가 이보다 멀리 뛰면 다른 물체로 봄 (px)
     "lost_max": 10,            # 이 프레임 수만큼 연속으로 놓치면 목표 해제
     "smooth": 0.5,             # 중심 좌표 지수평활 계수 (1이면 평활 없음)
+    "switch_margin": 0.2,      # [학습 모델] 고정한 목표보다 점수가 이만큼 높은 물체가 보이면
+    "switch_frames": 5,        #   이 프레임 수만큼 연속일 때 그쪽으로 목표를 바꿈
+    "min_track_score": 0.3,    # [학습 모델] 목표의 평균 점수가 이보다 낮아지면 놓고 다시 고름
     "center_frames": 5,        # 연속으로 이 프레임 수만큼 가운데면 "정렬 완료"
 }
 
@@ -414,7 +417,17 @@ def make_detector(cfg):
 # 목표 고정 (단일 물체 추적)
 # ---------------------------------------------------------------------------
 class TargetTracker:
-    """목표 하나를 고정하고 프레임마다 같은 물체를 따라간다."""
+    """목표 하나를 고정하고 프레임마다 같은 물체를 따라간다.
+
+    목표 고르기
+    - 학습 모델 검출(상자에 클래스·점수가 있음): **점수가 가장 높은** 물체를 고른다.
+    - 색·밝기 검출(점수 없음): 가장 큰 물체를 고른다.
+
+    목표 바꾸기 (학습 모델일 때만)
+    - 고정한 목표보다 점수가 switch_margin 이상 높은 물체가 switch_frames 프레임 연속 보이면 그쪽으로 바꾼다.
+      (예: 우유곽을 비닐로 잘못 본 낮은 점수 상자에 먼저 고정됐어도, 진짜 비닐이 보이면 넘어간다)
+    - 고정한 목표의 평균 점수가 min_track_score 아래로 떨어지면 놓고 다시 고른다.
+    """
 
     def __init__(self, cfg):
         self.cfg = cfg
@@ -423,22 +436,38 @@ class TargetTracker:
     def reset(self):
         self.center = None   # 평활된 중심 (x, y)
         self.box = None
+        self.cls = None
+        self.score = 0.0     # 목표 점수의 지수평균
         self.lost = 0
+        self.better = 0      # 더 나은 후보가 연속으로 보인 프레임 수
         self.visible = False
 
     @property
     def locked(self):
         return self.center is not None
 
+    @staticmethod
+    def _scored(dets):
+        return any("cls" in d for d in dets)
+
+    def _pick(self, dets):
+        if self._scored(dets):
+            return max(dets, key=lambda d: (d["score"], d["area"]))
+        return max(dets, key=lambda d: d["area"])
+
+    def _lock(self, d):
+        self.center, self.box, self.cls = d["center"], d["box"], d.get("cls")
+        self.score = float(d.get("score", 1.0))
+        self.lost, self.better, self.visible = 0, 0, True
+
     def update(self, dets):
         """검출 목록을 받아 목표 상태를 갱신한다. 목표가 이번 프레임에 보이면 True."""
+        cfg = self.cfg
         if not self.locked:
             if not dets:
                 self.visible = False
                 return False
-            first = max(dets, key=lambda d: d["area"])   # 가장 큰 물체부터
-            self.center, self.box, self.lost = first["center"], first["box"], 0
-            self.visible = True
+            self._lock(self._pick(dets))
             return True
 
         best, best_d = None, None
@@ -447,16 +476,37 @@ class TargetTracker:
             if best_d is None or dist < best_d:
                 best, best_d = d, dist
 
-        if best is not None and best_d <= self.cfg["max_jump"]:
-            a = self.cfg["smooth"]
-            self.center = (a * best["center"][0] + (1 - a) * self.center[0],
-                           a * best["center"][1] + (1 - a) * self.center[1])
-            self.box, self.lost, self.visible = best["box"], 0, True
+        matched = best if (best is not None and best_d <= cfg["max_jump"]) else None
+        scored = self._scored(dets)
+
+        # 더 확실한 다른 물체가 계속 보이면 목표를 바꾼다 (학습 모델일 때만)
+        if scored:
+            others = [d for d in dets if d is not matched]
+            cand = max(others, key=lambda d: d["score"]) if others else None
+            if cand is not None and cand["score"] >= self.score + cfg.get("switch_margin", 0.2):
+                self.better += 1
+                if self.better >= cfg.get("switch_frames", 5):
+                    self._lock(cand)
+                    return True
+            else:
+                self.better = 0
+
+        if matched is not None:
+            a = cfg["smooth"]
+            self.center = (a * matched["center"][0] + (1 - a) * self.center[0],
+                           a * matched["center"][1] + (1 - a) * self.center[1])
+            self.box, self.lost, self.visible = matched["box"], 0, True
+            if "cls" in matched:
+                self.cls = matched["cls"]
+                self.score = 0.7 * self.score + 0.3 * float(matched["score"])
+                if self.score < cfg.get("min_track_score", 0.3):     # 점수가 계속 낮으면 놓고 다시 고르기
+                    self.reset()
+                    return False
             return True
 
         self.lost += 1
         self.visible = False
-        if self.lost > self.cfg["lost_max"]:
+        if self.lost > cfg["lost_max"]:
             self.reset()
         return False
 
@@ -601,6 +651,7 @@ class ObjectTracking:
             "error": (ex, ey),
             "joints": list(self.joints),
             "aligned": self.aligned,
+            "target_cls": self.tracker.cls,
             "fps": self.fps,
         }
         return self._draw(frame.copy(), dets, state), state
@@ -649,7 +700,8 @@ class ObjectTracking:
             "TRACK ON" if self.enabled else "TRACK OFF",
             "J%d=%.1f  J%d=%.1f" % (pj, self.joints[pj - 1], tj, self.joints[tj - 1]),
             "err=(%s, %s)" % ("-" if ex is None else "%.0f" % ex, "-" if ey is None else "%.0f" % ey),
-            "ALIGNED" if state["aligned"] else ("LOCKED" if state["locked"] else "SEARCHING"),
+            ("ALIGNED" if state["aligned"] else ("LOCKED" if state["locked"] else "SEARCHING")) +
+            (" %s %.2f" % (self.tracker.cls, self.tracker.score) if self.tracker.locked and self.tracker.cls else ""),
             "%.1f FPS  dets=%d  bg+%d%s" % (state["fps"], state["detections"], getattr(self.detector, "n_extra", 0),
                                           "  (DRY RUN)" if self.arm.dry_run else ""),
         ]
