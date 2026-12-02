@@ -52,6 +52,7 @@ CONFIG = {
     "bp_threshold": 40,        # 책상 색 일치도가 이 값보다 낮으면 물체 (0~255)
     "ignore_rect": None,       # (x, y, w, h) 그리퍼가 보이는 영역 등 검출에서 뺄 영역
     "ignore_top_px": 0,        # 화면 위쪽 이 픽셀까지는 검출 제외 (작업 영역 밖 먼 바닥·벽이 보일 때)
+    "color_roi_size": 100,     # [색종이 색 추가] 때 학습하는 화면 가운데 상자 크기 (px)
     "yolo_weights": "yolo11n.pt",
     "yolo_conf": 0.3,
 
@@ -77,23 +78,33 @@ class TableColorDetector:
     책상 색과 잘 맞지 않는 픽셀 덩어리를 물체로 본다.
     팔이 움직여 시야가 바뀌어도 책상 색은 같으므로 계속 쓸 수 있다.
 
+    색종이(분리수거 위치)처럼 물체가 아닌 색도 "배경 색"으로 추가해서 무시할 수 있다 (add=True).
+
     주의: 흰 책상 위의 흰 물체(A4, 요플레 용기)는 구분이 안 된다.
     책상에 색이 진한 천이나 매트를 깔 것.
+    배경 색으로 추가한 색종이와 같은 색인 물체 부분도 함께 무시된다.
     """
 
     def __init__(self, cfg):
         self.cfg = cfg
-        self.hist = None
+        self.hists = []        # [0] 책상 색, [1:] 색종이 등 추가 배경 색
 
     @property
     def calibrated(self):
-        return self.hist is not None
+        return bool(self.hists)
 
-    def calibrate(self, frame, roi=None):
+    @property
+    def n_extra(self):
+        """책상 외에 추가한 배경 색 개수."""
+        return max(0, len(self.hists) - 1)
+
+    def calibrate(self, frame, roi=None, add=False):
         """책상 색 학습. 가능하면 빈 책상이 보일 때 호출한다.
 
         물체가 조금 보여도 책상이 화면 대부분이면 동작한다 (드문 색은 히스토그램 값이 낮다).
         roi=(x, y, w, h)를 주면 그 영역만 학습한다.
+        add=False: 책상 색을 새로 학습한다 (이전에 추가한 배경 색은 지움).
+        add=True : 지금 색을 배경 색으로 추가한다 (색종이 등). roi로 색종이 부분만 주는 것이 좋다.
         """
         hsv = cv.cvtColor(frame, cv.COLOR_BGR2HSV)
         if roi is not None:
@@ -101,13 +112,20 @@ class TableColorDetector:
             hsv = hsv[y:y + h, x:x + w]
         hist = cv.calcHist([hsv], [0, 1], None, [30, 32], [0, 180, 0, 256])
         cv.normalize(hist, hist, 0, 255, cv.NORM_MINMAX)
-        self.hist = hist
+        if add and self.hists:
+            self.hists.append(hist)
+        else:
+            self.hists = [hist]
 
     def mask(self, frame):
-        if self.hist is None:
+        if not self.hists:
             self.calibrate(frame)
         hsv = cv.cvtColor(frame, cv.COLOR_BGR2HSV)
-        bp = cv.calcBackProject([hsv], [0, 1], self.hist, [0, 180, 0, 256], 1)
+        # 책상·색종이 중 어느 하나라도 잘 맞으면 배경으로 본다
+        bp = None
+        for h in self.hists:
+            b = cv.calcBackProject([hsv], [0, 1], h, [0, 180, 0, 256], 1)
+            bp = b if bp is None else cv.max(bp, b)
         bp = cv.GaussianBlur(bp, (7, 7), 0)
         m = (bp < self.cfg["bp_threshold"]).astype(np.uint8) * 255
         k = np.ones((5, 5), np.uint8)
@@ -151,8 +169,9 @@ class YoloAgnosticDetector:
         self.model = YOLO(cfg["yolo_weights"])
 
     calibrated = True
+    n_extra = 0
 
-    def calibrate(self, frame, roi=None):
+    def calibrate(self, frame, roi=None, add=False):
         pass
 
     def detect(self, frame):
@@ -308,7 +327,19 @@ class ObjectTracking:
         self.centered_count = 0
 
     def calibrate_table(self, frame, roi=None):
+        """책상 색을 새로 학습한다 (추가했던 색종이 색은 지워짐)."""
         self.detector.calibrate(frame, roi)
+
+    def add_background_color(self, frame, roi=None):
+        """색종이처럼 물체가 아닌 색을 배경으로 추가한다. roi 기본값: 화면 가운데 상자."""
+        if roi is None:
+            roi = self.center_roi(frame)
+        self.detector.calibrate(frame, roi, add=True)
+
+    def center_roi(self, frame):
+        H, W = frame.shape[:2]
+        s = int(self.cfg.get("color_roi_size", 100))
+        return (W // 2 - s // 2, H // 2 - s // 2, s, s)
 
     @property
     def aligned(self):
@@ -377,6 +408,8 @@ class ObjectTracking:
         top = int(self.cfg.get("ignore_top_px") or 0)
         if top > 0:
             cv.line(img, (0, top), (W, top), (255, 0, 255), 1)
+        rx, ry, rw, rh = self.center_roi(img)
+        cv.rectangle(img, (rx, ry), (rx + rw, ry + rh), (255, 255, 0), 1)   # 색종이 색 학습 영역
         for d in dets:
             x, y, w, h = d["box"]
             cv.rectangle(img, (x, y), (x + w, y + h), (160, 160, 160), 1)
@@ -394,7 +427,8 @@ class ObjectTracking:
             "J%d=%.1f  J%d=%.1f" % (pj, self.joints[pj - 1], tj, self.joints[tj - 1]),
             "err=(%s, %s)" % ("-" if ex is None else "%.0f" % ex, "-" if ey is None else "%.0f" % ey),
             "ALIGNED" if state["aligned"] else ("LOCKED" if state["locked"] else "SEARCHING"),
-            "%.1f FPS  dets=%d%s" % (state["fps"], state["detections"], "  (DRY RUN)" if self.arm.dry_run else ""),
+            "%.1f FPS  dets=%d  bg+%d%s" % (state["fps"], state["detections"], getattr(self.detector, "n_extra", 0),
+                                          "  (DRY RUN)" if self.arm.dry_run else ""),
         ]
         for i, t in enumerate(lines):
             cv.putText(img, t, (10, 25 + 24 * i), cv.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 0), 4)

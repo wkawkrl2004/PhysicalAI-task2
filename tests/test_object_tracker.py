@@ -106,6 +106,24 @@ def test_ignore_top_region():
     print("화면 위쪽 제외: 정상")
 
 
+def test_color_paper_ignored():
+    # 큰 파란 색종이와 작은 빨간 물체가 있을 때, 색종이 색을 추가하면 물체만 잡아야 한다
+    arm = SimArm()
+    t = ObjectTracking(arm=arm)
+    t.calibrate_table(np.full((H, W, 3), TABLE, np.uint8))
+    img = np.full((H, W, 3), TABLE, np.uint8)
+    cv.rectangle(img, (60, 120), (260, 320), (200, 90, 40), -1)      # 파란 색종이 (BGR)
+    cv.circle(img, (470, 300), 30, (40, 40, 230), -1)                # 빨간 물체
+    _, st = t.step(img)
+    assert st["locked"] and st["center"][0] < 300, st                # 추가 전: 더 큰 색종이를 잡음
+    paper = np.full((H, W, 3), (200, 90, 40), np.uint8)               # 카메라 가운데에 색종이를 보여줌
+    t.add_background_color(paper)
+    t.reset_target()
+    _, st = t.step(img)
+    assert st["detections"] == 1 and abs(st["center"][0] - 470) < 5, st
+    print("색종이 무시: 정상 (물체만 검출)")
+
+
 def test_save_load_pose(tmp="obs_pose_test.json"):
     save_pose_config([88.4, 130, 5, 10, 90, 30], {1: (40.2, 140), 4: (0, 35)}, tmp)
     cfg = load_pose_config(tmp)
@@ -121,5 +139,6 @@ if __name__ == "__main__":
     test_dry_run_without_arm_lib()
     test_joint_limits_respected()
     test_ignore_top_region()
+    test_color_paper_ignored()
     test_save_load_pose()
     print("모든 테스트 통과")
