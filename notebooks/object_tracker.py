@@ -390,13 +390,51 @@ class ObjectTracking:
         return img
 
 
-def open_camera(index, width=640, height=480):
-    """V4L2 + MJPG로 카메라를 연다 (USB 대역폭 절약, 지연 최소화)."""
-    cap = cv.VideoCapture(index, cv.CAP_V4L2)
+def _try_camera(index, backend, mjpg, width, height):
+    cap = cv.VideoCapture(index) if backend is None else cv.VideoCapture(index, backend)
     if not cap.isOpened():
-        cap = cv.VideoCapture(index)
-    cap.set(cv.CAP_PROP_FOURCC, cv.VideoWriter_fourcc(*"MJPG"))
+        cap.release()
+        return None
+    if mjpg:
+        cap.set(cv.CAP_PROP_FOURCC, cv.VideoWriter_fourcc(*"MJPG"))
     cap.set(cv.CAP_PROP_FRAME_WIDTH, width)
     cap.set(cv.CAP_PROP_FRAME_HEIGHT, height)
     cap.set(cv.CAP_PROP_BUFFERSIZE, 1)
-    return cap
+    for _ in range(10):                 # 처음 몇 프레임은 실패할 수 있어 여러 번 시도
+        ok, frame = cap.read()
+        if ok and frame is not None:
+            return cap
+        time.sleep(0.1)
+    cap.release()
+    return None
+
+
+def open_camera(index, width=640, height=480, verbose=True):
+    """카메라를 열고 실제로 프레임이 읽히는지 확인한다.
+
+    V4L2 + MJPG(대역폭 절약) → V4L2 기본 → OpenCV 기본(Yahboom 예제와 같은 방식) 순서로 시도한다.
+    모두 실패하면 None을 돌려준다.
+    """
+    tries = [("V4L2 + MJPG", cv.CAP_V4L2, True),
+             ("V4L2", cv.CAP_V4L2, False),
+             ("기본 (Yahboom 방식)", None, False)]
+    for name, backend, mjpg in tries:
+        cap = _try_camera(index, backend, mjpg, width, height)
+        if cap is not None:
+            if verbose:
+                print("[camera] %d번 카메라 열림: %s" % (index, name))
+            return cap
+        if verbose:
+            print("[camera] %d번 카메라 실패: %s" % (index, name))
+    return None
+
+
+def find_cameras(max_index=10):
+    """프레임이 실제로 읽히는 카메라 번호 목록을 돌려준다 (다른 프로그램이 쓰는 카메라는 안 잡힘)."""
+    found = []
+    for i in range(max_index):
+        cap = _try_camera(i, None, False, 640, 480)
+        if cap is not None:
+            found.append(i)
+            cap.release()
+    return found
