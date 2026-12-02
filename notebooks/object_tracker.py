@@ -46,7 +46,12 @@ CONFIG = {
     "servo_time_ms": 80,       # 서보 이동 시간
 
     # 검출
-    "detector": "table",       # "table"(책상 색 기반) 또는 "yolo"
+    "detector": "contrast",    # "contrast"(색·밝기 차이, 기본), "table"(책상 색 히스토그램), "yolo"
+    "chroma_thr": 14,          # [contrast] 책상과 색 차이가 이보다 크면 물체 (Lab a·b 거리)
+    "bright_thr": 30,          # [contrast] 주변 책상보다 이만큼 밝으면 물체 (흰 부분)
+    "dark_thr": 60,            # [contrast] 주변 책상보다 이만큼 어두우면 물체 (그림자와 구분하려고 크게)
+    "merge_px": 15,            # [contrast] 이 거리 안의 조각은 한 물체로 합침
+    "paper_tol": 12,           # [contrast] 색종이 색과 이 거리 안이면 제외
     "min_area": 800,           # 이보다 작은 덩어리는 잡음으로 보고 무시 (px²)
     "max_area_ratio": 0.5,     # 화면의 50%보다 큰 덩어리는 무시
     "bp_threshold": 40,        # 책상 색 일치도가 이 값보다 낮으면 물체 (0~255)
@@ -131,30 +136,111 @@ class TableColorDetector:
         k = np.ones((5, 5), np.uint8)
         m = cv.morphologyEx(m, cv.MORPH_OPEN, k, iterations=2)
         m = cv.morphologyEx(m, cv.MORPH_CLOSE, k, iterations=2)
-        r = self.cfg.get("ignore_rect")
-        if r is not None:
-            x, y, w, h = r
-            m[y:y + h, x:x + w] = 0
-        top = int(self.cfg.get("ignore_top_px") or 0)
-        if top > 0:
-            m[:top, :] = 0
-        return m
+        return _apply_ignore(m, self.cfg)
 
     def detect(self, frame):
-        m = self.mask(frame)
-        contours, _ = cv.findContours(m, cv.RETR_EXTERNAL, cv.CHAIN_APPROX_SIMPLE)
-        H, W = frame.shape[:2]
-        max_area = self.cfg["max_area_ratio"] * H * W
-        dets = []
-        for c in contours:
-            area = cv.contourArea(c)
-            if not (self.cfg["min_area"] <= area <= max_area):
-                continue
-            x, y, w, h = cv.boundingRect(c)
-            mm = cv.moments(c)
-            cx, cy = mm["m10"] / mm["m00"], mm["m01"] / mm["m00"]
-            dets.append({"box": (x, y, w, h), "center": (cx, cy), "area": area, "score": 1.0})
-        return dets
+        return mask_to_detections(self.mask(frame), self.cfg)
+
+
+def mask_to_detections(m, cfg):
+    """물체 마스크(흰색=물체)에서 덩어리를 찾아 검출 목록으로 바꾼다."""
+    contours, _ = cv.findContours(m, cv.RETR_EXTERNAL, cv.CHAIN_APPROX_SIMPLE)
+    H, W = m.shape[:2]
+    max_area = cfg["max_area_ratio"] * H * W
+    dets = []
+    for c in contours:
+        area = cv.contourArea(c)
+        if not (cfg["min_area"] <= area <= max_area):
+            continue
+        x, y, w, h = cv.boundingRect(c)
+        mm = cv.moments(c)
+        cx, cy = mm["m10"] / mm["m00"], mm["m01"] / mm["m00"]
+        dets.append({"box": (x, y, w, h), "center": (cx, cy), "area": area, "score": 1.0})
+    return dets
+
+
+def _apply_ignore(m, cfg):
+    r = cfg.get("ignore_rect")
+    if r is not None:
+        x, y, w, h = r
+        m[y:y + h, x:x + w] = 0
+    top = int(cfg.get("ignore_top_px") or 0)
+    if top > 0:
+        m[:top, :] = 0
+    return m
+
+
+class LabContrastDetector:
+    """책상과 "색이 다르거나 더 밝은/어두운" 영역을 물체로 검출한다 (기본 검출기).
+
+    - 색(채도) 차이: Lab 색공간의 a, b(색 성분)가 책상과 다른 픽셀. 그림자는 색은 그대로이고
+      밝기만 바뀌므로 물체로 잡히지 않는다.
+    - 밝기 차이: 주변 책상보다 확실히 밝거나 어두운 픽셀 (회색 책상 위 흰 부분, 검은 부분).
+      조명 얼룩에 강하도록 "주변 밝기"를 크게 흐린 영상으로 추정해 비교한다.
+    - 책상 색은 기본적으로 매 프레임 자동 추정(화면의 중앙값)이라 학습하지 않아도 된다.
+      물체가 화면 절반 이상을 덮으면 [책상 색 학습]으로 고정할 것.
+    - 색종이 색을 추가하면 그 색과 비슷한 픽셀은 제외한다.
+
+    한계: 화면을 크게 덮는 흰 물체(가까이서 본 A4 등)는 밝기 기준이 흐려져 일부만 잡힐 수 있다.
+    """
+
+    def __init__(self, cfg):
+        self.cfg = cfg
+        self.table_ab = None     # None이면 매 프레임 자동 추정
+        self.papers = []         # [(a, b, 허용 거리)]
+
+    calibrated = True
+
+    @property
+    def n_extra(self):
+        return len(self.papers)
+
+    def calibrate(self, frame, roi=None, add=False):
+        lab = cv.cvtColor(frame, cv.COLOR_BGR2LAB)
+        if roi is not None:
+            x, y, w, h = roi
+            lab = lab[y:y + h, x:x + w]
+        a = lab[:, :, 1].astype(np.float32)
+        b = lab[:, :, 2].astype(np.float32)
+        ma, mb = float(np.median(a)), float(np.median(b))
+        if add:
+            spread = float(np.median(np.hypot(a - ma, b - mb)))
+            self.papers.append((ma, mb, max(self.cfg["paper_tol"], 3.0 * spread)))
+        else:
+            self.table_ab = (ma, mb)
+            self.papers = []
+
+    def mask(self, frame):
+        cfg = self.cfg
+        lab = cv.cvtColor(frame, cv.COLOR_BGR2LAB)
+        L = lab[:, :, 0]
+        a = lab[:, :, 1].astype(np.float32)
+        b = lab[:, :, 2].astype(np.float32)
+        if self.table_ab is None:
+            ta, tb = float(np.median(a[::4, ::4])), float(np.median(b[::4, ::4]))
+        else:
+            ta, tb = self.table_ab
+        chroma = cv.magnitude(a - ta, b - tb)
+        m = chroma > cfg["chroma_thr"]
+
+        # 주변 밝기 추정: 작게 줄인 뒤 큰 중앙값 필터 → 물체보다 넓은 범위의 책상 밝기
+        H, W = L.shape
+        small = cv.resize(L, (80, 60), interpolation=cv.INTER_AREA)
+        bg = cv.resize(cv.medianBlur(small, 31), (W, H), interpolation=cv.INTER_LINEAR)
+        dL = L.astype(np.int16) - bg.astype(np.int16)
+        m |= (dL > cfg["bright_thr"]) | (dL < -cfg["dark_thr"])
+
+        for pa, pb, tol in self.papers:          # 색종이 색 제외
+            m &= cv.magnitude(a - pa, b - pb) > tol
+
+        m = m.astype(np.uint8) * 255
+        m = cv.morphologyEx(m, cv.MORPH_OPEN, np.ones((3, 3), np.uint8), iterations=1)
+        k = cv.getStructuringElement(cv.MORPH_ELLIPSE, (cfg["merge_px"], cfg["merge_px"]))
+        m = cv.morphologyEx(m, cv.MORPH_CLOSE, k, iterations=1)   # 한 물체의 조각들을 합침
+        return _apply_ignore(m, cfg)
+
+    def detect(self, frame):
+        return mask_to_detections(self.mask(frame), self.cfg)
 
 
 class YoloAgnosticDetector:
@@ -187,7 +273,9 @@ class YoloAgnosticDetector:
 def make_detector(cfg):
     if cfg["detector"] == "yolo":
         return YoloAgnosticDetector(cfg)
-    return TableColorDetector(cfg)
+    if cfg["detector"] == "table":
+        return TableColorDetector(cfg)
+    return LabContrastDetector(cfg)
 
 
 # ---------------------------------------------------------------------------

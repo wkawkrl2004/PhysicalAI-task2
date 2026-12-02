@@ -124,6 +124,24 @@ def test_color_paper_ignored():
     print("색종이 무시: 정상 (물체만 검출)")
 
 
+def test_gray_table_white_blue_object():
+    # 회색 책상 + 조명 얼룩 + 그림자 위의 흰·파랑 물체: 물체 하나만 통째로 잡고 그림자는 무시해야 한다
+    t = ObjectTracking(arm=SimArm())
+    yy, xx = np.mgrid[0:H, 0:W]
+    light = (110 + 40 * np.exp(-((xx - 320) ** 2 + (yy - 240) ** 2) / (2 * 220 ** 2))).astype(np.uint8)
+    img = cv.merge([light, light, light])                                 # 가운데가 밝은 회색 책상
+    shadow = np.zeros((H, W), np.uint8)
+    cv.ellipse(shadow, (200, 360), (90, 40), 0, 0, 360, 255, -1)
+    img[shadow > 0] = (img[shadow > 0] * 0.75).astype(np.uint8)            # 그림자 (어둡게 25%)
+    cv.rectangle(img, (330, 200), (420, 290), (235, 235, 235), -1)       # 흰 부분
+    cv.rectangle(img, (420, 200), (500, 290), (200, 90, 40), -1)         # 파란 부분 (붙어 있음)
+    _, st = t.step(img)
+    x, y, w, h = t.tracker.box
+    assert st["detections"] == 1, st
+    assert x <= 335 and x + w >= 495, t.tracker.box                      # 흰+파랑 전체가 한 물체
+    print("회색 책상 흰·파랑 물체: 한 덩어리로 검출, 그림자 무시")
+
+
 def test_save_load_pose(tmp="obs_pose_test.json"):
     save_pose_config([88.4, 130, 5, 10, 90, 30], {1: (40.2, 140), 4: (0, 35)}, tmp)
     cfg = load_pose_config(tmp)
@@ -140,5 +158,6 @@ if __name__ == "__main__":
     test_joint_limits_respected()
     test_ignore_top_region()
     test_color_paper_ignored()
+    test_gray_table_white_blue_object()
     test_save_load_pose()
     print("모든 테스트 통과")
