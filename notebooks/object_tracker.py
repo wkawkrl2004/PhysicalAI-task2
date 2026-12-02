@@ -51,6 +51,7 @@ CONFIG = {
     "bright_thr": 30,          # [contrast] 주변 책상보다 이만큼 밝으면 물체 (흰 부분)
     "dark_thr": 60,            # [contrast] 주변 책상보다 이만큼 어두우면 물체 (그림자와 구분하려고 크게)
     "merge_px": 15,            # [contrast] 이 거리 안의 조각은 한 물체로 합침
+    "line_px": 9,              # [contrast] 밝기로만 잡힌 것 중 이보다 가는 선(책상 이음매 등)은 무시
     "paper_tol": 12,           # [contrast] 색종이 색과 이 거리 안이면 제외
     "min_area": 800,           # 이보다 작은 덩어리는 잡음으로 보고 무시 (px²)
     "max_area_ratio": 0.5,     # 화면의 50%보다 큰 덩어리는 무시
@@ -153,6 +154,9 @@ def mask_to_detections(m, cfg):
         if not (cfg["min_area"] <= area <= max_area):
             continue
         x, y, w, h = cv.boundingRect(c)
+        thin, long_ = min(w, h), max(w, h)
+        if thin <= 2 * int(cfg.get("line_px", 9)) and long_ >= 5 * thin:
+            continue                      # 가늘고 긴 선 모양 (책상 이음매, 테두리) 제외
         mm = cv.moments(c)
         cx, cy = mm["m10"] / mm["m00"], mm["m01"] / mm["m00"]
         dets.append({"box": (x, y, w, h), "center": (cx, cy), "area": area, "score": 1.0})
@@ -228,7 +232,13 @@ class LabContrastDetector:
         small = cv.resize(L, (80, 60), interpolation=cv.INTER_AREA)
         bg = cv.resize(cv.medianBlur(small, 31), (W, H), interpolation=cv.INTER_LINEAR)
         dL = L.astype(np.int16) - bg.astype(np.int16)
-        m |= (dL > cfg["bright_thr"]) | (dL < -cfg["dark_thr"])
+        # 밝기로만 잡힌 영역은 가는 선(책상 이음매, 홈의 테두리, 반사선)을 지우고 더한다.
+        # 색이 있는 물체 부분은 그대로 두므로, 가는 물체 조각이 사라지지 않는다.
+        lum = ((dL > cfg["bright_thr"]) | (dL < -cfg["dark_thr"])).astype(np.uint8)
+        lp = int(cfg.get("line_px", 9))
+        if lp > 1:
+            lum = cv.morphologyEx(lum, cv.MORPH_OPEN, cv.getStructuringElement(cv.MORPH_ELLIPSE, (lp, lp)))
+        m |= lum.astype(bool)
 
         for pa, pb, tol in self.papers:          # 색종이 색 제외
             m &= cv.magnitude(a - pa, b - pb) > tol
@@ -608,3 +618,16 @@ def load_pose_config(path=POSE_FILE):
     if "ignore_top_px" in data:
         out["ignore_top_px"] = int(data["ignore_top_px"])
     return out
+
+
+def union_detection(dets):
+    """여러 조각을 하나의 상자로 합친다 (한 장에 물체가 하나뿐일 때 라벨용)."""
+    if not dets:
+        return []
+    x0 = min(d["box"][0] for d in dets)
+    y0 = min(d["box"][1] for d in dets)
+    x1 = max(d["box"][0] + d["box"][2] for d in dets)
+    y1 = max(d["box"][1] + d["box"][3] for d in dets)
+    area = sum(d["area"] for d in dets)
+    return [{"box": (x0, y0, x1 - x0, y1 - y0), "center": ((x0 + x1) / 2.0, (y0 + y1) / 2.0),
+             "area": area, "score": 1.0}]
