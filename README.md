@@ -29,4 +29,5 @@ docs/        설계 문서
 | `notebooks/object_tracker.py` | 위 노트북이 쓰는 검출·목표 고정·PID 코드 |
 | `notebooks/collect_images.ipynb` | 학습용 손목 카메라 사진 수집 (라벨 초안 자동 생성, 자세 무작위 변경) |
 | `notebooks/collect_utils.py` | 위 노트북이 쓰는 저장·라벨 변환 코드 |
+| `notebooks/train_yolo_colab.ipynb` | Colab에서 수집 사진으로 YOLO 학습 → 라즈베리파이용(NCNN/ONNX) 내보내기 |
 | `tests/test_object_tracker.py` | 카메라·로봇 없이 돌리는 시뮬레이션 테스트 (`python3 tests/test_object_tracker.py`) |
