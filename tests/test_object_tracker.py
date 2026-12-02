@@ -9,7 +9,7 @@ import cv2 as cv
 import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "notebooks"))
-from object_tracker import ObjectTracking  # noqa: E402
+from object_tracker import CONFIG, ObjectTracking, load_pose_config, save_pose_config  # noqa: E402
 
 W, H, K = 640, 480, 8.0      # K: 관절 1도당 화면 이동 픽셀 (가상 카메라)
 TABLE = (40, 110, 60)        # 책상 색 (BGR, 진한 초록 매트)
@@ -20,7 +20,7 @@ class SimArm:
     dry_run = False
 
     def __init__(self):
-        self.j = [90, 135, 20, 25, 90, 30]
+        self.j = list(CONFIG["obs_pose"])
 
     def write6(self, joints, t):
         self.j = list(joints)
@@ -43,9 +43,10 @@ def render(arm, objs):
     return img
 
 
-def run(objs, steps=150):
+def run(objs, steps=150, cfg=None):
     arm = SimArm()
-    t = ObjectTracking(arm=arm)
+    t = ObjectTracking(cfg, arm=arm)
+    t.go_observe(wait=False)          # 실제 사용처럼 관찰 자세로 이동한 뒤 시작
     t.calibrate_table(np.full((H, W, 3), TABLE, np.uint8))
     t.enabled = True
     st = None
@@ -57,32 +58,60 @@ def run(objs, steps=150):
 
 
 def test_single_object_converges():
-    arm, st = run([(110, 40, (40, 40, 230), 35)])   # 빨간 물체
+    arm, st = run([(110, 15, (40, 40, 230), 35)])   # 빨간 물체
     assert st["aligned"], st
-    assert abs(arm.j[0] - 110) < 2 and abs(arm.j[3] - 40) < 2, arm.j
+    assert abs(arm.j[0] - 110) < 2 and abs(arm.j[3] - 15) < 2, arm.j
     print("단일 물체: 정렬 완료, J1=%.1f J4=%.1f" % (arm.j[0], arm.j[3]))
 
 
 def test_locks_largest_and_ignores_other():
     # 큰 물체(J1=75)를 먼저 고정하고, 작은 물체(J1=100)로 갈아타지 않아야 한다
-    arm, st = run([(75, 20, (230, 230, 230), 45), (100, 30, (200, 60, 60), 25)])
+    arm, st = run([(75, 12, (230, 230, 230), 45), (100, 20, (200, 60, 60), 25)])
     assert st["aligned"], st
-    assert abs(arm.j[0] - 75) < 2 and abs(arm.j[3] - 20) < 2, arm.j
+    assert abs(arm.j[0] - 75) < 2 and abs(arm.j[3] - 12) < 2, arm.j
     print("두 물체: 큰 물체 유지, J1=%.1f J4=%.1f" % (arm.j[0], arm.j[3]))
 
 
 def test_no_object_does_not_move():
     arm, st = run([], steps=20)
-    assert not st["locked"] and arm.j == [90, 135, 20, 25, 90, 30], (st, arm.j)
+    assert not st["locked"] and arm.j == list(CONFIG["obs_pose"]), (st, arm.j)
     print("물체 없음: 팔 정지")
 
 
 def test_dry_run_without_arm_lib():
     t = ObjectTracking()          # Arm_Lib이 없으면 가상 팔
     t.enabled = True
-    img, st = t.step(render(SimArm(), [(95, 30, (40, 40, 230), 35)]))
+    img, st = t.step(render(SimArm(), [(95, 5, (40, 40, 230), 35)]))
     assert img.shape == (H, W, 3) and st["locked"]
     print("Arm_Lib 없이 실행: 정상")
+
+
+def test_joint_limits_respected():
+    # J4 범위를 10~30으로 제한하면 물체가 범위 밖(J4=40)에 있어도 30을 넘지 않아야 한다
+    arm, st = run([(100, 40, (40, 40, 230), 35)], steps=80,
+                  cfg={"obs_pose": [90, 135, 0, 20, 90, 30], "joint_limits": {1: (0, 180), 4: (10, 30)}})
+    assert 10 <= arm.j[3] <= 30, arm.j
+    print("관절 범위 제한: J4=%.1f (10~30 유지)" % arm.j[3])
+
+
+def test_ignore_top_region():
+    # 화면 위쪽(작업 영역 밖)에 있는 물체는 무시해야 한다
+    arm = SimArm()
+    t = ObjectTracking({"ignore_top_px": 200}, arm=arm)
+    t.calibrate_table(np.full((H, W, 3), TABLE, np.uint8))
+    img = np.full((H, W, 3), TABLE, np.uint8)
+    cv.circle(img, (320, 100), 35, (40, 40, 230), -1)
+    _, st = t.step(img)
+    assert st["detections"] == 0 and not st["locked"], st
+    print("화면 위쪽 제외: 정상")
+
+
+def test_save_load_pose(tmp="obs_pose_test.json"):
+    save_pose_config([88.4, 130, 5, 10, 90, 30], {1: (40.2, 140), 4: (0, 35)}, tmp)
+    cfg = load_pose_config(tmp)
+    os.remove(tmp)
+    assert cfg["obs_pose"] == [88, 130, 5, 10, 90, 30] and cfg["joint_limits"] == {1: (40, 140), 4: (0, 35)}, cfg
+    print("자세 저장/불러오기: 정상")
 
 
 if __name__ == "__main__":
@@ -90,4 +119,7 @@ if __name__ == "__main__":
     test_locks_largest_and_ignores_other()
     test_no_object_does_not_move()
     test_dry_run_without_arm_lib()
+    test_joint_limits_respected()
+    test_ignore_top_region()
+    test_save_load_pose()
     print("모든 테스트 통과")

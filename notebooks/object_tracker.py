@@ -26,12 +26,15 @@ CONFIG = {
     "width": 640,
     "height": 480,
 
-    # 관찰 자세 [J1..J6]. Yahboom 얼굴 추적 예제의 시작 자세. 책상이 보이도록 조정할 것
-    "obs_pose": [90, 135, 20, 25, 90, 30],
+    # 관찰 자세 [J1..J6]: 카메라가 바닥(책상)의 작업 영역을 내려다보는 자세.
+    # 기본값은 Yahboom 쓰레기 분리수거 예제의 시작 자세. 노트북의 "관찰 자세 맞추기"로 조정·저장할 것
+    "obs_pose": [90, 135, 0, 0, 90, 30],
     "pan_joint": 1,            # 좌우를 맡는 관절
     "tilt_joint": 4,           # 위아래를 맡는 관절
     "pan_sign": -1,            # 물체가 화면 오른쪽일 때 J1이 반대로 돌면 부호를 바꿀 것
     "tilt_sign": 1,            # 물체가 화면 아래쪽일 때 J4가 반대로 움직이면 부호를 바꿀 것
+    # 추적 중 J1·J4가 움직일 수 있는 범위. 작업 영역 바닥만 보이도록 노트북에서 측정해 저장할 것
+    # (J1: 왼쪽 끝~오른쪽 끝, J4: 가장 가까운 바닥~가장 먼 바닥)
     "joint_limits": {1: (0, 180), 4: (0, 180)},
 
     # PID (출력 단위: 도/프레임)
@@ -48,6 +51,7 @@ CONFIG = {
     "max_area_ratio": 0.5,     # 화면의 50%보다 큰 덩어리는 무시
     "bp_threshold": 40,        # 책상 색 일치도가 이 값보다 낮으면 물체 (0~255)
     "ignore_rect": None,       # (x, y, w, h) 그리퍼가 보이는 영역 등 검출에서 뺄 영역
+    "ignore_top_px": 0,        # 화면 위쪽 이 픽셀까지는 검출 제외 (작업 영역 밖 먼 바닥·벽이 보일 때)
     "yolo_weights": "yolo11n.pt",
     "yolo_conf": 0.3,
 
@@ -113,6 +117,9 @@ class TableColorDetector:
         if r is not None:
             x, y, w, h = r
             m[y:y + h, x:x + w] = 0
+        top = int(self.cfg.get("ignore_top_px") or 0)
+        if top > 0:
+            m[:top, :] = 0
         return m
 
     def detect(self, frame):
@@ -314,6 +321,8 @@ class ObjectTracking:
         cfg = self.cfg
         H, W = frame.shape[:2]
         dets = self.detector.detect(frame)
+        top = cfg.get("ignore_top_px") or 0
+        dets = [d for d in dets if d["center"][1] >= top]   # 작업 영역 밖(화면 위쪽) 제외
         seen = self.tracker.update(dets)
 
         ex = ey = None
@@ -365,6 +374,9 @@ class ObjectTracking:
     def _draw(self, img, dets, state):
         H, W = img.shape[:2]
         cv.drawMarker(img, (W // 2, H // 2), (255, 255, 255), cv.MARKER_CROSS, 30, 2)
+        top = int(self.cfg.get("ignore_top_px") or 0)
+        if top > 0:
+            cv.line(img, (0, top), (W, top), (255, 0, 255), 1)
         for d in dets:
             x, y, w, h = d["box"]
             cv.rectangle(img, (x, y), (x + w, y + h), (160, 160, 160), 1)
@@ -438,3 +450,39 @@ def find_cameras(max_index=10):
             found.append(i)
             cap.release()
     return found
+
+
+# ---------------------------------------------------------------------------
+# 관찰 자세·관절 범위 저장/불러오기
+# ---------------------------------------------------------------------------
+POSE_FILE = "obs_pose.json"
+
+
+def save_pose_config(obs_pose, joint_limits, path=POSE_FILE, ignore_top_px=None):
+    """관찰 자세, 추적 범위(J1, J4), 화면 위쪽 제외 높이를 JSON 파일로 저장한다."""
+    import json
+    data = {"obs_pose": [int(round(j)) for j in obs_pose],
+            "joint_limits": {str(k): [int(round(min(v))), int(round(max(v)))] for k, v in joint_limits.items()}}
+    if ignore_top_px is not None:
+        data["ignore_top_px"] = int(ignore_top_px)
+    with open(path, "w") as f:
+        json.dump(data, f, indent=2)
+    return data
+
+
+def load_pose_config(path=POSE_FILE):
+    """저장된 관찰 자세와 추적 범위를 CONFIG 형식(dict)으로 돌려준다. 파일이 없으면 빈 dict."""
+    import json
+    import os
+    if not os.path.exists(path):
+        return {}
+    with open(path) as f:
+        data = json.load(f)
+    out = {}
+    if "obs_pose" in data:
+        out["obs_pose"] = list(data["obs_pose"])
+    if "joint_limits" in data:
+        out["joint_limits"] = {int(k): tuple(v) for k, v in data["joint_limits"].items()}
+    if "ignore_top_px" in data:
+        out["ignore_top_px"] = int(data["ignore_top_px"])
+    return out
