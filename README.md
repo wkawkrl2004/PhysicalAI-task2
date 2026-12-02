@@ -27,4 +27,6 @@ docs/        설계 문서
 |---|---|
 | `notebooks/wrist_object_tracking.ipynb` | 손목 카메라로 물체(클래스 구분 없음)를 찾아 화면 가운데에 오도록 J1·J4를 PID로 추적 |
 | `notebooks/object_tracker.py` | 위 노트북이 쓰는 검출·목표 고정·PID 코드 |
+| `notebooks/collect_images.ipynb` | 학습용 손목 카메라 사진 수집 (라벨 초안 자동 생성, 자세 무작위 변경) |
+| `notebooks/collect_utils.py` | 위 노트북이 쓰는 저장·라벨 변환 코드 |
 | `tests/test_object_tracker.py` | 카메라·로봇 없이 돌리는 시뮬레이션 테스트 (`python3 tests/test_object_tracker.py`) |
