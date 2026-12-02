@@ -150,6 +150,20 @@ def test_save_load_pose(tmp="obs_pose_test.json"):
     print("자세 저장/불러오기: 정상")
 
 
+def test_onnx_model_if_available():
+    # 학습한 모델이 있으면 검출 확인: WRIST_MODEL=경로/best.onnx WRIST_IMAGE=경로/사진 로 실행
+    path, img_path = os.environ.get("WRIST_MODEL"), os.environ.get("WRIST_IMAGE")
+    if not path or not img_path:
+        print("학습 모델 테스트: 건너뜀 (WRIST_MODEL, WRIST_IMAGE 미지정)")
+        return
+    from object_tracker import make_detector
+    det = make_detector(dict(CONFIG, detector="onnx", onnx_path=path))
+    dets = det.detect(cv.imread(img_path))
+    assert dets, "검출 없음"
+    assert not det.detect(np.full((H, W, 3), 150, np.uint8)), "빈 화면에서 검출됨"
+    print("학습 모델: %d개 검출 (최고 점수 %.2f), 빈 화면 0개" % (len(dets), max(d["score"] for d in dets)))
+
+
 if __name__ == "__main__":
     test_single_object_converges()
     test_locks_largest_and_ignores_other()
@@ -160,4 +174,5 @@ if __name__ == "__main__":
     test_color_paper_ignored()
     test_gray_table_white_blue_object()
     test_save_load_pose()
+    test_onnx_model_if_available()
     print("모든 테스트 통과")

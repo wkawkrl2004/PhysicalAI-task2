@@ -46,7 +46,7 @@ CONFIG = {
     "servo_time_ms": 80,       # 서보 이동 시간
 
     # 검출
-    "detector": "contrast",    # "contrast"(색·밝기 차이, 기본), "table"(책상 색 히스토그램), "yolo"
+    "detector": "contrast",    # "contrast"(색·밝기 차이, 기본), "onnx"(학습한 모델), "table", "yolo"
     "chroma_thr": 14,          # [contrast] 책상과 색 차이가 이보다 크면 물체 (Lab a·b 거리)
     "bright_thr": 30,          # [contrast] 주변 책상보다 이만큼 밝으면 물체 (흰 부분)
     "dark_thr": 60,            # [contrast] 주변 책상보다 이만큼 어두우면 물체 (그림자와 구분하려고 크게)
@@ -59,8 +59,13 @@ CONFIG = {
     "ignore_rect": None,       # (x, y, w, h) 그리퍼가 보이는 영역 등 검출에서 뺄 영역
     "ignore_top_px": 0,        # 화면 위쪽 이 픽셀까지는 검출 제외 (작업 영역 밖 먼 바닥·벽이 보일 때)
     "color_roi_size": 100,     # [색종이 색 추가] 때 학습하는 화면 가운데 상자 크기 (px)
-    "yolo_weights": "yolo11n.pt",
-    "yolo_conf": 0.3,
+    "yolo_weights": "yolo11n.pt",   # [yolo] ultralytics로 불러올 모델 (.pt 또는 _ncnn_model 폴더)
+    "onnx_path": "best.onnx",       # [onnx] 학습한 모델 파일 (노트북과 같은 폴더 기준)
+    "yolo_conf": 0.4,               # [onnx/yolo] 이 점수 이상만 물체로 봄
+    "yolo_iou": 0.5,                # [onnx] 겹친 상자 정리(NMS) 기준
+    "yolo_classes": None,           # [onnx] 추적할 클래스 이름 목록 (예: ["vinyl"]). None이면 전부
+    "yolo_imgsz": None,             # [onnx] 입력 크기. None이면 모델 정보에서 읽음
+    "yolo_names": None,             # [onnx] 클래스 이름. None이면 모델 정보에서 읽음
 
     # 목표 고정
     "max_jump": 150,           # 프레임 사이 목표가 이보다 멀리 뛰면 다른 물체로 봄 (px)
@@ -280,7 +285,124 @@ class YoloAgnosticDetector:
         return dets
 
 
+def _onnx_meta_without_ort(path):
+    """onnxruntime 없이 ONNX 파일 안의 Ultralytics 메타데이터(names, imgsz)를 읽는다."""
+    import ast
+    import re
+    data = open(path, "rb").read()
+    names, imgsz = {}, None
+    m = re.search(rb"\x0a\x05names\x12[\x00-\xff]{1,2}?(\{[^{}]*\})", data)
+    if m:
+        try:
+            names = {int(k): v for k, v in ast.literal_eval(m.group(1).decode("utf-8")).items()}
+        except Exception:
+            names = {}
+    m = re.search(rb"\x0a\x05imgsz\x12[\x00-\xff]{1,2}?(\[[^\]]*\])", data)
+    if m:
+        try:
+            imgsz = int(ast.literal_eval(m.group(1).decode("utf-8"))[0])
+        except Exception:
+            imgsz = None
+    return names, imgsz
+
+
+class OnnxYoloDetector:
+    """학습한 YOLO 모델(ONNX)로 검출한다. ultralytics·PyTorch 없이 동작한다.
+
+    - onnxruntime이 있으면 그것을, 없으면 OpenCV DNN을 쓴다 (pip install onnxruntime 권장).
+    - 클래스 이름과 입력 크기는 모델 파일 안의 정보에서 읽는다.
+    - cfg["yolo_classes"]에 이름 목록을 주면 그 클래스만 검출한다 (예: ["vinyl"]). None이면 전부.
+    """
+
+    def __init__(self, cfg):
+        self.cfg = cfg
+        path = cfg["onnx_path"]
+        self.names, self.imgsz = {}, 416
+        try:
+            import onnxruntime as ort
+            self.sess = ort.InferenceSession(path, providers=["CPUExecutionProvider"])
+            self.input_name = self.sess.get_inputs()[0].name
+            meta = self.sess.get_modelmeta().custom_metadata_map
+            self.backend = "onnxruntime"
+            if "names" in meta:
+                import ast
+                self.names = {int(k): v for k, v in ast.literal_eval(meta["names"]).items()}
+            if "imgsz" in meta:
+                import ast
+                self.imgsz = int(ast.literal_eval(meta["imgsz"])[0])
+        except ImportError:
+            self.sess = None
+            self.net = cv.dnn.readNetFromONNX(path)
+            self.backend = "opencv-dnn"
+            self.names, imgsz = _onnx_meta_without_ort(path)
+            self.imgsz = imgsz or self.imgsz
+        self.imgsz = int(cfg.get("yolo_imgsz") or self.imgsz)
+        if cfg.get("yolo_names"):
+            self.names = dict(enumerate(cfg["yolo_names"]))
+        want = cfg.get("yolo_classes")
+        self.keep = None if not want else {i for i, n in self.names.items() if n in want}
+        print("[OnnxYolo] %s, 입력 %d, 클래스 %s%s" % (
+            self.backend, self.imgsz, self.names,
+            "" if self.keep is None else ", 추적 대상 %s" % sorted(self.names[i] for i in self.keep)))
+
+    calibrated = True
+    n_extra = 0
+
+    def calibrate(self, frame, roi=None, add=False):
+        pass
+
+    def _letterbox(self, frame):
+        H, W = frame.shape[:2]
+        r = min(self.imgsz / float(H), self.imgsz / float(W))
+        nh, nw = int(round(H * r)), int(round(W * r))
+        top, left = (self.imgsz - nh) // 2, (self.imgsz - nw) // 2
+        canvas = np.full((self.imgsz, self.imgsz, 3), 114, np.uint8)
+        canvas[top:top + nh, left:left + nw] = cv.resize(frame, (nw, nh), interpolation=cv.INTER_LINEAR)
+        return canvas, r, left, top
+
+    def detect(self, frame):
+        cfg = self.cfg
+        img, r, dx, dy = self._letterbox(frame)
+        blob = cv.dnn.blobFromImage(img, 1 / 255.0, swapRB=True)          # (1, 3, S, S) RGB 0~1
+        if self.sess is not None:
+            out = self.sess.run(None, {self.input_name: blob})[0]
+        else:
+            self.net.setInput(blob)
+            out = self.net.forward()
+        pred = out[0].T                                                   # (N, 4 + 클래스 수)
+        scores_all = pred[:, 4:]
+        cls = scores_all.argmax(1)
+        score = scores_all[np.arange(len(cls)), cls]
+        ok = score >= cfg["yolo_conf"]
+        if self.keep is not None:
+            ok &= np.isin(cls, list(self.keep))
+        pred, cls, score = pred[ok], cls[ok], score[ok]
+        if len(pred) == 0:
+            return []
+        cx, cy, w, h = pred[:, 0], pred[:, 1], pred[:, 2], pred[:, 3]
+        x1 = (cx - w / 2 - dx) / r
+        y1 = (cy - h / 2 - dy) / r
+        bw, bh = w / r, h / r
+        boxes = np.stack([x1, y1, bw, bh], 1)
+        idx = cv.dnn.NMSBoxes(boxes.tolist(), score.tolist(), cfg["yolo_conf"], cfg.get("yolo_iou", 0.5))
+        H, W = frame.shape[:2]
+        dets = []
+        for i in np.array(idx).reshape(-1):
+            x, y, bw_, bh_ = boxes[i]
+            x0, y0 = max(0, int(x)), max(0, int(y))
+            x1_, y1_ = min(W, int(x + bw_)), min(H, int(y + bh_))
+            if x1_ <= x0 or y1_ <= y0:
+                continue
+            dets.append({"box": (x0, y0, x1_ - x0, y1_ - y0),
+                         "center": ((x0 + x1_) / 2.0, (y0 + y1_) / 2.0),
+                         "area": float((x1_ - x0) * (y1_ - y0)), "score": float(score[i]),
+                         "cls": self.names.get(int(cls[i]), str(int(cls[i])))})
+        return dets
+
+
 def make_detector(cfg):
+    if cfg["detector"] == "onnx":
+        return OnnxYoloDetector(cfg)
     if cfg["detector"] == "yolo":
         return YoloAgnosticDetector(cfg)
     if cfg["detector"] == "table":
@@ -511,6 +633,9 @@ class ObjectTracking:
         for d in dets:
             x, y, w, h = d["box"]
             cv.rectangle(img, (x, y), (x + w, y + h), (160, 160, 160), 1)
+            if "cls" in d:
+                cv.putText(img, "%s %.2f" % (d["cls"], d["score"]), (x, max(15, y - 5)),
+                           cv.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 0), 2)
         if self.tracker.locked and self.tracker.box is not None:
             x, y, w, h = self.tracker.box
             color = (0, 255, 0) if state["visible"] else (0, 165, 255)
