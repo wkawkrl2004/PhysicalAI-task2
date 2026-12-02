@@ -21,3 +21,10 @@ models/      학습된 모델 — git 제외
 notebooks/   01_camera_check ~ 07_run_task
 docs/        설계 문서
 ```
+
+## 지금 있는 코드
+| 파일 | 내용 |
+|---|---|
+| `notebooks/wrist_object_tracking.ipynb` | 손목 카메라로 물체(클래스 구분 없음)를 찾아 화면 가운데에 오도록 J1·J4를 PID로 추적 |
+| `notebooks/object_tracker.py` | 위 노트북이 쓰는 검출·목표 고정·PID 코드 |
+| `tests/test_object_tracker.py` | 카메라·로봇 없이 돌리는 시뮬레이션 테스트 (`python3 tests/test_object_tracker.py`) |
