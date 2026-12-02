@@ -1,0 +1,440 @@
+"""손목 카메라로 물체를 추적하는 코드 (클래스 구분 없음).
+
+동작 방식
+---------
+1. 검출: 책상 색을 학습해 두고, 책상 색이 아닌 덩어리를 "물체"로 본다. 학습 모델이 필요 없다.
+   (선택) COCO로 사전학습된 YOLO를 클래스 구분 없이 쓸 수도 있다.
+2. 목표 고정: 처음에는 가장 큰 물체를 고른다. 이후 프레임에서는 직전 위치와 가장 가까운 물체를
+   같은 목표로 본다.
+3. 제어: 목표 중심이 화면 가운데에 오도록 PID로 J1(좌우, 팬)과 J4(손목, 틸트)만 움직인다.
+   J2, J3는 관찰 자세에 고정한다. Yahboom 얼굴 추적 예제와 같은 원리다.
+
+Arm_Lib이 없는 PC에서도 실행된다. 이때는 팔을 움직이지 않고 검출·추적·제어값 계산만 한다.
+Python 3.8 이상에서 동작하도록 작성했다.
+"""
+import time
+
+import cv2 as cv
+import numpy as np
+
+# ---------------------------------------------------------------------------
+# 설정값: 실제 장비에서 확인하고 조정할 것
+# ---------------------------------------------------------------------------
+CONFIG = {
+    # 카메라
+    "cam_index": 0,            # ls /dev/video* 로 손목 카메라 번호 확인
+    "width": 640,
+    "height": 480,
+
+    # 관찰 자세 [J1..J6]. Yahboom 얼굴 추적 예제의 시작 자세. 책상이 보이도록 조정할 것
+    "obs_pose": [90, 135, 20, 25, 90, 30],
+    "pan_joint": 1,            # 좌우를 맡는 관절
+    "tilt_joint": 4,           # 위아래를 맡는 관절
+    "pan_sign": -1,            # 물체가 화면 오른쪽일 때 J1이 반대로 돌면 부호를 바꿀 것
+    "tilt_sign": 1,            # 물체가 화면 아래쪽일 때 J4가 반대로 움직이면 부호를 바꿀 것
+    "joint_limits": {1: (0, 180), 4: (0, 180)},
+
+    # PID (출력 단위: 도/프레임)
+    "kp": 0.02,
+    "ki": 0.0,
+    "kd": 0.005,
+    "max_step": 3.0,           # 한 프레임에 움직일 최대 각도
+    "deadband": 8,             # 이 픽셀 이내 오차는 무시
+    "servo_time_ms": 80,       # 서보 이동 시간
+
+    # 검출
+    "detector": "table",       # "table"(책상 색 기반) 또는 "yolo"
+    "min_area": 800,           # 이보다 작은 덩어리는 잡음으로 보고 무시 (px²)
+    "max_area_ratio": 0.5,     # 화면의 50%보다 큰 덩어리는 무시
+    "bp_threshold": 40,        # 책상 색 일치도가 이 값보다 낮으면 물체 (0~255)
+    "ignore_rect": None,       # (x, y, w, h) 그리퍼가 보이는 영역 등 검출에서 뺄 영역
+    "yolo_weights": "yolo11n.pt",
+    "yolo_conf": 0.3,
+
+    # 목표 고정
+    "max_jump": 150,           # 프레임 사이 목표가 이보다 멀리 뛰면 다른 물체로 봄 (px)
+    "lost_max": 10,            # 이 프레임 수만큼 연속으로 놓치면 목표 해제
+    "smooth": 0.5,             # 중심 좌표 지수평활 계수 (1이면 평활 없음)
+    "center_frames": 5,        # 연속으로 이 프레임 수만큼 가운데면 "정렬 완료"
+}
+
+
+def clamp(v, lo, hi):
+    return max(lo, min(hi, v))
+
+
+# ---------------------------------------------------------------------------
+# 검출기
+# ---------------------------------------------------------------------------
+class TableColorDetector:
+    """책상 색이 아닌 영역을 물체로 검출한다.
+
+    책상 색(H, S) 히스토그램을 학습한 뒤 역투영(back projection)해서,
+    책상 색과 잘 맞지 않는 픽셀 덩어리를 물체로 본다.
+    팔이 움직여 시야가 바뀌어도 책상 색은 같으므로 계속 쓸 수 있다.
+
+    주의: 흰 책상 위의 흰 물체(A4, 요플레 용기)는 구분이 안 된다.
+    책상에 색이 진한 천이나 매트를 깔 것.
+    """
+
+    def __init__(self, cfg):
+        self.cfg = cfg
+        self.hist = None
+
+    @property
+    def calibrated(self):
+        return self.hist is not None
+
+    def calibrate(self, frame, roi=None):
+        """책상 색 학습. 가능하면 빈 책상이 보일 때 호출한다.
+
+        물체가 조금 보여도 책상이 화면 대부분이면 동작한다 (드문 색은 히스토그램 값이 낮다).
+        roi=(x, y, w, h)를 주면 그 영역만 학습한다.
+        """
+        hsv = cv.cvtColor(frame, cv.COLOR_BGR2HSV)
+        if roi is not None:
+            x, y, w, h = roi
+            hsv = hsv[y:y + h, x:x + w]
+        hist = cv.calcHist([hsv], [0, 1], None, [30, 32], [0, 180, 0, 256])
+        cv.normalize(hist, hist, 0, 255, cv.NORM_MINMAX)
+        self.hist = hist
+
+    def mask(self, frame):
+        if self.hist is None:
+            self.calibrate(frame)
+        hsv = cv.cvtColor(frame, cv.COLOR_BGR2HSV)
+        bp = cv.calcBackProject([hsv], [0, 1], self.hist, [0, 180, 0, 256], 1)
+        bp = cv.GaussianBlur(bp, (7, 7), 0)
+        m = (bp < self.cfg["bp_threshold"]).astype(np.uint8) * 255
+        k = np.ones((5, 5), np.uint8)
+        m = cv.morphologyEx(m, cv.MORPH_OPEN, k, iterations=2)
+        m = cv.morphologyEx(m, cv.MORPH_CLOSE, k, iterations=2)
+        r = self.cfg.get("ignore_rect")
+        if r is not None:
+            x, y, w, h = r
+            m[y:y + h, x:x + w] = 0
+        return m
+
+    def detect(self, frame):
+        m = self.mask(frame)
+        contours, _ = cv.findContours(m, cv.RETR_EXTERNAL, cv.CHAIN_APPROX_SIMPLE)
+        H, W = frame.shape[:2]
+        max_area = self.cfg["max_area_ratio"] * H * W
+        dets = []
+        for c in contours:
+            area = cv.contourArea(c)
+            if not (self.cfg["min_area"] <= area <= max_area):
+                continue
+            x, y, w, h = cv.boundingRect(c)
+            mm = cv.moments(c)
+            cx, cy = mm["m10"] / mm["m00"], mm["m01"] / mm["m00"]
+            dets.append({"box": (x, y, w, h), "center": (cx, cy), "area": area, "score": 1.0})
+        return dets
+
+
+class YoloAgnosticDetector:
+    """COCO 사전학습 YOLO를 클래스 구분 없이 사용한다 (ultralytics 필요).
+
+    COCO에는 종이팩·비닐 같은 클래스가 없어서 놓치는 물체가 있을 수 있다.
+    """
+
+    def __init__(self, cfg):
+        from ultralytics import YOLO  # 필요할 때만 불러온다
+        self.cfg = cfg
+        self.model = YOLO(cfg["yolo_weights"])
+
+    calibrated = True
+
+    def calibrate(self, frame, roi=None):
+        pass
+
+    def detect(self, frame):
+        r = self.model.predict(frame, conf=self.cfg["yolo_conf"], agnostic_nms=True, verbose=False)[0]
+        dets = []
+        for (x1, y1, x2, y2), s in zip(r.boxes.xyxy.tolist(), r.boxes.conf.tolist()):
+            w, h = x2 - x1, y2 - y1
+            dets.append({"box": (int(x1), int(y1), int(w), int(h)),
+                         "center": (x1 + w / 2, y1 + h / 2), "area": w * h, "score": s})
+        return dets
+
+
+def make_detector(cfg):
+    if cfg["detector"] == "yolo":
+        return YoloAgnosticDetector(cfg)
+    return TableColorDetector(cfg)
+
+
+# ---------------------------------------------------------------------------
+# 목표 고정 (단일 물체 추적)
+# ---------------------------------------------------------------------------
+class TargetTracker:
+    """목표 하나를 고정하고 프레임마다 같은 물체를 따라간다."""
+
+    def __init__(self, cfg):
+        self.cfg = cfg
+        self.reset()
+
+    def reset(self):
+        self.center = None   # 평활된 중심 (x, y)
+        self.box = None
+        self.lost = 0
+        self.visible = False
+
+    @property
+    def locked(self):
+        return self.center is not None
+
+    def update(self, dets):
+        """검출 목록을 받아 목표 상태를 갱신한다. 목표가 이번 프레임에 보이면 True."""
+        if not self.locked:
+            if not dets:
+                self.visible = False
+                return False
+            first = max(dets, key=lambda d: d["area"])   # 가장 큰 물체부터
+            self.center, self.box, self.lost = first["center"], first["box"], 0
+            self.visible = True
+            return True
+
+        best, best_d = None, None
+        for d in dets:
+            dist = np.hypot(d["center"][0] - self.center[0], d["center"][1] - self.center[1])
+            if best_d is None or dist < best_d:
+                best, best_d = d, dist
+
+        if best is not None and best_d <= self.cfg["max_jump"]:
+            a = self.cfg["smooth"]
+            self.center = (a * best["center"][0] + (1 - a) * self.center[0],
+                           a * best["center"][1] + (1 - a) * self.center[1])
+            self.box, self.lost, self.visible = best["box"], 0, True
+            return True
+
+        self.lost += 1
+        self.visible = False
+        if self.lost > self.cfg["lost_max"]:
+            self.reset()
+        return False
+
+
+# ---------------------------------------------------------------------------
+# PID
+# ---------------------------------------------------------------------------
+class PID:
+    def __init__(self, kp, ki, kd, i_limit=50.0):
+        self.kp, self.ki, self.kd, self.i_limit = kp, ki, kd, i_limit
+        self.reset()
+
+    def reset(self):
+        self.i = 0.0
+        self.prev = None
+
+    def __call__(self, e):
+        self.i += e
+        if self.ki > 0:  # 적분 기여분이 i_limit(도)를 넘지 않도록 제한
+            lim = self.i_limit / self.ki
+            self.i = clamp(self.i, -lim, lim)
+        d = 0.0 if self.prev is None else e - self.prev
+        self.prev = e
+        return self.kp * e + self.ki * self.i + self.kd * d
+
+
+# ---------------------------------------------------------------------------
+# 팔 입출력 (Arm_Lib이 없으면 움직이지 않는 가상 팔)
+# ---------------------------------------------------------------------------
+class ArmIO:
+    def __init__(self):
+        try:
+            import Arm_Lib
+            self.arm = Arm_Lib.Arm_Device()
+        except Exception as e:  # Arm_Lib 없음 (PC 테스트 등)
+            print("[ArmIO] Arm_Lib을 쓸 수 없어 가상 팔로 실행합니다:", e)
+            self.arm = None
+
+    @property
+    def dry_run(self):
+        return self.arm is None
+
+    def write6(self, joints, t_ms):
+        if self.arm is not None:
+            self.arm.Arm_serial_servo_write6_array([int(j) for j in joints], int(t_ms))
+
+    def write(self, joint_id, angle, t_ms):
+        if self.arm is not None:
+            self.arm.Arm_serial_servo_write(joint_id, int(round(angle)), int(t_ms))
+
+
+# ---------------------------------------------------------------------------
+# 전체 추적 컨트롤러
+# ---------------------------------------------------------------------------
+class ObjectTracking:
+    """검출 → 목표 고정 → PID 팬·틸트 제어를 한 프레임씩 수행한다."""
+
+    def __init__(self, cfg=None, arm=None):
+        self.cfg = dict(CONFIG)
+        if cfg:
+            self.cfg.update(cfg)
+        self.arm = arm if arm is not None else ArmIO()
+        self.detector = make_detector(self.cfg)
+        self.tracker = TargetTracker(self.cfg)
+        self.pid_pan = PID(self.cfg["kp"], self.cfg["ki"], self.cfg["kd"])
+        self.pid_tilt = PID(self.cfg["kp"], self.cfg["ki"], self.cfg["kd"])
+        self.joints = [float(j) for j in self.cfg["obs_pose"]]
+        self._written = {}        # 서보에 마지막으로 보낸 정수 각도
+        self.enabled = False      # True일 때만 팔을 움직인다
+        self.centered_count = 0
+        self._t_last = time.time()
+        self.fps = 0.0
+
+    # --- 조작 ---
+    def go_observe(self, wait=True):
+        """관찰 자세로 이동."""
+        self.joints = [float(j) for j in self.cfg["obs_pose"]]
+        self._written = {}
+        self.arm.write6(self.joints, 1000)
+        self.reset_target()
+        if wait and not self.arm.dry_run:
+            time.sleep(1.2)
+
+    def reset_target(self):
+        self.tracker.reset()
+        self.pid_pan.reset()
+        self.pid_tilt.reset()
+        self.centered_count = 0
+
+    def calibrate_table(self, frame, roi=None):
+        self.detector.calibrate(frame, roi)
+
+    @property
+    def aligned(self):
+        """목표가 화면 가운데에 연속으로 머물렀는지."""
+        return self.centered_count >= self.cfg["center_frames"]
+
+    # --- 한 프레임 처리 ---
+    def step(self, frame):
+        """프레임을 처리하고 (결과 그림, 상태 dict)를 돌려준다."""
+        cfg = self.cfg
+        H, W = frame.shape[:2]
+        dets = self.detector.detect(frame)
+        seen = self.tracker.update(dets)
+
+        ex = ey = None
+        if seen:
+            cx, cy = self.tracker.center
+            ex, ey = cx - W / 2.0, cy - H / 2.0
+            in_dead = abs(ex) <= cfg["deadband"] and abs(ey) <= cfg["deadband"]
+            self.centered_count = self.centered_count + 1 if in_dead else 0
+            if self.enabled:
+                self._move(ex, ey)
+        else:
+            self.centered_count = 0
+
+        now = time.time()
+        dt = now - self._t_last
+        self._t_last = now
+        if dt > 0:
+            self.fps = 0.9 * self.fps + 0.1 * (1.0 / dt) if self.fps else 1.0 / dt
+
+        state = {
+            "detections": len(dets),
+            "locked": self.tracker.locked,
+            "visible": seen,
+            "center": self.tracker.center,
+            "error": (ex, ey),
+            "joints": list(self.joints),
+            "aligned": self.aligned,
+            "fps": self.fps,
+        }
+        return self._draw(frame.copy(), dets, state), state
+
+    def _move(self, ex, ey):
+        cfg = self.cfg
+        pj, tj = cfg["pan_joint"], cfg["tilt_joint"]
+        ex = 0.0 if abs(ex) <= cfg["deadband"] else ex
+        ey = 0.0 if abs(ey) <= cfg["deadband"] else ey
+        u_pan = clamp(self.pid_pan(ex), -cfg["max_step"], cfg["max_step"])
+        u_tilt = clamp(self.pid_tilt(ey), -cfg["max_step"], cfg["max_step"])
+        lim = cfg["joint_limits"]
+        # 관절값은 실수로 누적하고, 서보에는 정수 각도가 바뀔 때만 명령을 보낸다.
+        # (작은 보정값도 누적되어 결국 반영되므로 정상상태 오차가 남지 않는다)
+        for j, u, sign in ((pj, u_pan, cfg["pan_sign"]), (tj, u_tilt, cfg["tilt_sign"])):
+            new = clamp(self.joints[j - 1] + sign * u, *lim[j])
+            self.joints[j - 1] = new
+            if int(round(new)) != self._written.get(j):
+                self._written[j] = int(round(new))
+                self.arm.write(j, new, cfg["servo_time_ms"])
+
+    def _draw(self, img, dets, state):
+        H, W = img.shape[:2]
+        cv.drawMarker(img, (W // 2, H // 2), (255, 255, 255), cv.MARKER_CROSS, 30, 2)
+        for d in dets:
+            x, y, w, h = d["box"]
+            cv.rectangle(img, (x, y), (x + w, y + h), (160, 160, 160), 1)
+        if self.tracker.locked and self.tracker.box is not None:
+            x, y, w, h = self.tracker.box
+            color = (0, 255, 0) if state["visible"] else (0, 165, 255)
+            cv.rectangle(img, (x, y), (x + w, y + h), color, 3)
+            cx, cy = map(int, self.tracker.center)
+            cv.circle(img, (cx, cy), 6, (0, 0, 255), -1)
+            cv.line(img, (W // 2, H // 2), (cx, cy), (0, 0, 255), 1)
+        pj, tj = self.cfg["pan_joint"], self.cfg["tilt_joint"]
+        ex, ey = state["error"]
+        lines = [
+            "TRACK ON" if self.enabled else "TRACK OFF",
+            "J%d=%.1f  J%d=%.1f" % (pj, self.joints[pj - 1], tj, self.joints[tj - 1]),
+            "err=(%s, %s)" % ("-" if ex is None else "%.0f" % ex, "-" if ey is None else "%.0f" % ey),
+            "ALIGNED" if state["aligned"] else ("LOCKED" if state["locked"] else "SEARCHING"),
+            "%.1f FPS  dets=%d%s" % (state["fps"], state["detections"], "  (DRY RUN)" if self.arm.dry_run else ""),
+        ]
+        for i, t in enumerate(lines):
+            cv.putText(img, t, (10, 25 + 24 * i), cv.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 0), 4)
+            cv.putText(img, t, (10, 25 + 24 * i), cv.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 255), 1)
+        return img
+
+
+def _try_camera(index, backend, mjpg, width, height):
+    cap = cv.VideoCapture(index) if backend is None else cv.VideoCapture(index, backend)
+    if not cap.isOpened():
+        cap.release()
+        return None
+    if mjpg:
+        cap.set(cv.CAP_PROP_FOURCC, cv.VideoWriter_fourcc(*"MJPG"))
+    cap.set(cv.CAP_PROP_FRAME_WIDTH, width)
+    cap.set(cv.CAP_PROP_FRAME_HEIGHT, height)
+    cap.set(cv.CAP_PROP_BUFFERSIZE, 1)
+    for _ in range(10):                 # 처음 몇 프레임은 실패할 수 있어 여러 번 시도
+        ok, frame = cap.read()
+        if ok and frame is not None:
+            return cap
+        time.sleep(0.1)
+    cap.release()
+    return None
+
+
+def open_camera(index, width=640, height=480, verbose=True):
+    """카메라를 열고 실제로 프레임이 읽히는지 확인한다.
+
+    V4L2 + MJPG(대역폭 절약) → V4L2 기본 → OpenCV 기본(Yahboom 예제와 같은 방식) 순서로 시도한다.
+    모두 실패하면 None을 돌려준다.
+    """
+    tries = [("V4L2 + MJPG", cv.CAP_V4L2, True),
+             ("V4L2", cv.CAP_V4L2, False),
+             ("기본 (Yahboom 방식)", None, False)]
+    for name, backend, mjpg in tries:
+        cap = _try_camera(index, backend, mjpg, width, height)
+        if cap is not None:
+            if verbose:
+                print("[camera] %d번 카메라 열림: %s" % (index, name))
+            return cap
+        if verbose:
+            print("[camera] %d번 카메라 실패: %s" % (index, name))
+    return None
+
+
+def find_cameras(max_index=10):
+    """프레임이 실제로 읽히는 카메라 번호 목록을 돌려준다 (다른 프로그램이 쓰는 카메라는 안 잡힘)."""
+    found = []
+    for i in range(max_index):
+        cap = _try_camera(i, None, False, 640, 480)
+        if cap is not None:
+            found.append(i)
+            cap.release()
+    return found

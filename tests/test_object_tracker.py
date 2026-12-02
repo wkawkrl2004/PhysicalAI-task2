@@ -1,0 +1,93 @@
+"""object_tracker.py 동작 확인용 시뮬레이션 테스트 (카메라·로봇 없이 실행).
+
+실행: python3 tests/test_object_tracker.py
+"""
+import os
+import sys
+
+import cv2 as cv
+import numpy as np
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "notebooks"))
+from object_tracker import ObjectTracking  # noqa: E402
+
+W, H, K = 640, 480, 8.0      # K: 관절 1도당 화면 이동 픽셀 (가상 카메라)
+TABLE = (40, 110, 60)        # 책상 색 (BGR, 진한 초록 매트)
+
+
+class SimArm:
+    """명령받은 관절값을 그대로 기억하는 가상 팔."""
+    dry_run = False
+
+    def __init__(self):
+        self.j = [90, 135, 20, 25, 90, 30]
+
+    def write6(self, joints, t):
+        self.j = list(joints)
+
+    def write(self, jid, angle, t):
+        self.j[jid - 1] = int(round(angle))   # 실제 서보처럼 정수 각도
+
+
+def render(arm, objs):
+    """가상 카메라: 관절값에 따라 물체가 화면에서 움직인다.
+    objs: [(J1 목표각, J4 목표각, 색, 반지름)]
+    """
+    img = np.full((H, W, 3), TABLE, np.uint8)
+    noise = np.random.default_rng(0).integers(-8, 8, img.shape, dtype=np.int16)
+    img = np.clip(img.astype(np.int16) + noise, 0, 255).astype(np.uint8)
+    for j1, j4, color, r in objs:
+        cx = W / 2 + K * (arm.j[0] - j1)
+        cy = H / 2 - K * (arm.j[3] - j4)
+        cv.circle(img, (int(cx), int(cy)), r, color, -1)
+    return img
+
+
+def run(objs, steps=150):
+    arm = SimArm()
+    t = ObjectTracking(arm=arm)
+    t.calibrate_table(np.full((H, W, 3), TABLE, np.uint8))
+    t.enabled = True
+    st = None
+    for _ in range(steps):
+        _, st = t.step(render(arm, objs))
+        if st["aligned"]:
+            break
+    return arm, st
+
+
+def test_single_object_converges():
+    arm, st = run([(110, 40, (40, 40, 230), 35)])   # 빨간 물체
+    assert st["aligned"], st
+    assert abs(arm.j[0] - 110) < 2 and abs(arm.j[3] - 40) < 2, arm.j
+    print("단일 물체: 정렬 완료, J1=%.1f J4=%.1f" % (arm.j[0], arm.j[3]))
+
+
+def test_locks_largest_and_ignores_other():
+    # 큰 물체(J1=75)를 먼저 고정하고, 작은 물체(J1=100)로 갈아타지 않아야 한다
+    arm, st = run([(75, 20, (230, 230, 230), 45), (100, 30, (200, 60, 60), 25)])
+    assert st["aligned"], st
+    assert abs(arm.j[0] - 75) < 2 and abs(arm.j[3] - 20) < 2, arm.j
+    print("두 물체: 큰 물체 유지, J1=%.1f J4=%.1f" % (arm.j[0], arm.j[3]))
+
+
+def test_no_object_does_not_move():
+    arm, st = run([], steps=20)
+    assert not st["locked"] and arm.j == [90, 135, 20, 25, 90, 30], (st, arm.j)
+    print("물체 없음: 팔 정지")
+
+
+def test_dry_run_without_arm_lib():
+    t = ObjectTracking()          # Arm_Lib이 없으면 가상 팔
+    t.enabled = True
+    img, st = t.step(render(SimArm(), [(95, 30, (40, 40, 230), 35)]))
+    assert img.shape == (H, W, 3) and st["locked"]
+    print("Arm_Lib 없이 실행: 정상")
+
+
+if __name__ == "__main__":
+    test_single_object_converges()
+    test_locks_largest_and_ignores_other()
+    test_no_object_does_not_move()
+    test_dry_run_without_arm_lib()
+    print("모든 테스트 통과")
