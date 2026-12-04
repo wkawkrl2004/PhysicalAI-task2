@@ -26,12 +26,15 @@ CONFIG = {
     "width": 640,
     "height": 480,
 
-    # 관찰 자세 [J1..J6]. Yahboom 얼굴 추적 예제의 시작 자세. 책상이 보이도록 조정할 것
-    "obs_pose": [90, 135, 20, 25, 90, 30],
+    # 관찰 자세 [J1..J6]: 카메라가 바닥(책상)의 작업 영역을 내려다보는 자세.
+    # 기본값은 Yahboom 쓰레기 분리수거 예제의 시작 자세. 노트북의 "관찰 자세 맞추기"로 조정·저장할 것
+    "obs_pose": [90, 135, 0, 0, 90, 30],
     "pan_joint": 1,            # 좌우를 맡는 관절
     "tilt_joint": 4,           # 위아래를 맡는 관절
     "pan_sign": -1,            # 물체가 화면 오른쪽일 때 J1이 반대로 돌면 부호를 바꿀 것
     "tilt_sign": 1,            # 물체가 화면 아래쪽일 때 J4가 반대로 움직이면 부호를 바꿀 것
+    # 추적 중 J1·J4가 움직일 수 있는 범위. 작업 영역 바닥만 보이도록 노트북에서 측정해 저장할 것
+    # (J1: 왼쪽 끝~오른쪽 끝, J4: 가장 가까운 바닥~가장 먼 바닥)
     "joint_limits": {1: (0, 180), 4: (0, 180)},
 
     # PID (출력 단위: 도/프레임)
@@ -43,18 +46,34 @@ CONFIG = {
     "servo_time_ms": 80,       # 서보 이동 시간
 
     # 검출
-    "detector": "table",       # "table"(책상 색 기반) 또는 "yolo"
+    "detector": "contrast",    # "contrast"(색·밝기 차이, 기본), "onnx"(학습한 모델), "table", "yolo"
+    "chroma_thr": 14,          # [contrast] 책상과 색 차이가 이보다 크면 물체 (Lab a·b 거리)
+    "bright_thr": 30,          # [contrast] 주변 책상보다 이만큼 밝으면 물체 (흰 부분)
+    "dark_thr": 60,            # [contrast] 주변 책상보다 이만큼 어두우면 물체 (그림자와 구분하려고 크게)
+    "merge_px": 15,            # [contrast] 이 거리 안의 조각은 한 물체로 합침
+    "line_px": 9,              # [contrast] 밝기로만 잡힌 것 중 이보다 가는 선(책상 이음매 등)은 무시
+    "paper_tol": 12,           # [contrast] 색종이 색과 이 거리 안이면 제외
     "min_area": 800,           # 이보다 작은 덩어리는 잡음으로 보고 무시 (px²)
     "max_area_ratio": 0.5,     # 화면의 50%보다 큰 덩어리는 무시
     "bp_threshold": 40,        # 책상 색 일치도가 이 값보다 낮으면 물체 (0~255)
     "ignore_rect": None,       # (x, y, w, h) 그리퍼가 보이는 영역 등 검출에서 뺄 영역
-    "yolo_weights": "yolo11n.pt",
-    "yolo_conf": 0.3,
+    "ignore_top_px": 0,        # 화면 위쪽 이 픽셀까지는 검출 제외 (작업 영역 밖 먼 바닥·벽이 보일 때)
+    "color_roi_size": 100,     # [색종이 색 추가] 때 학습하는 화면 가운데 상자 크기 (px)
+    "yolo_weights": "yolo11n.pt",   # [yolo] ultralytics로 불러올 모델 (.pt 또는 _ncnn_model 폴더)
+    "onnx_path": "best.onnx",       # [onnx] 학습한 모델 파일 (노트북과 같은 폴더 기준)
+    "yolo_conf": 0.4,               # [onnx/yolo] 이 점수 이상만 물체로 봄
+    "yolo_iou": 0.5,                # [onnx] 겹친 상자 정리(NMS) 기준
+    "yolo_classes": None,           # [onnx] 추적할 클래스 이름 목록 (예: ["vinyl"]). None이면 전부
+    "yolo_imgsz": None,             # [onnx] 입력 크기. None이면 모델 정보에서 읽음
+    "yolo_names": None,             # [onnx] 클래스 이름. None이면 모델 정보에서 읽음
 
     # 목표 고정
     "max_jump": 150,           # 프레임 사이 목표가 이보다 멀리 뛰면 다른 물체로 봄 (px)
     "lost_max": 10,            # 이 프레임 수만큼 연속으로 놓치면 목표 해제
     "smooth": 0.5,             # 중심 좌표 지수평활 계수 (1이면 평활 없음)
+    "switch_margin": 0.2,      # [학습 모델] 고정한 목표보다 점수가 이만큼 높은 물체가 보이면
+    "switch_frames": 5,        #   이 프레임 수만큼 연속일 때 그쪽으로 목표를 바꿈
+    "min_track_score": 0.3,    # [학습 모델] 목표의 평균 점수가 이보다 낮아지면 놓고 다시 고름
     "center_frames": 5,        # 연속으로 이 프레임 수만큼 가운데면 "정렬 완료"
 }
 
@@ -73,23 +92,33 @@ class TableColorDetector:
     책상 색과 잘 맞지 않는 픽셀 덩어리를 물체로 본다.
     팔이 움직여 시야가 바뀌어도 책상 색은 같으므로 계속 쓸 수 있다.
 
+    색종이(분리수거 위치)처럼 물체가 아닌 색도 "배경 색"으로 추가해서 무시할 수 있다 (add=True).
+
     주의: 흰 책상 위의 흰 물체(A4, 요플레 용기)는 구분이 안 된다.
     책상에 색이 진한 천이나 매트를 깔 것.
+    배경 색으로 추가한 색종이와 같은 색인 물체 부분도 함께 무시된다.
     """
 
     def __init__(self, cfg):
         self.cfg = cfg
-        self.hist = None
+        self.hists = []        # [0] 책상 색, [1:] 색종이 등 추가 배경 색
 
     @property
     def calibrated(self):
-        return self.hist is not None
+        return bool(self.hists)
 
-    def calibrate(self, frame, roi=None):
+    @property
+    def n_extra(self):
+        """책상 외에 추가한 배경 색 개수."""
+        return max(0, len(self.hists) - 1)
+
+    def calibrate(self, frame, roi=None, add=False):
         """책상 색 학습. 가능하면 빈 책상이 보일 때 호출한다.
 
         물체가 조금 보여도 책상이 화면 대부분이면 동작한다 (드문 색은 히스토그램 값이 낮다).
         roi=(x, y, w, h)를 주면 그 영역만 학습한다.
+        add=False: 책상 색을 새로 학습한다 (이전에 추가한 배경 색은 지움).
+        add=True : 지금 색을 배경 색으로 추가한다 (색종이 등). roi로 색종이 부분만 주는 것이 좋다.
         """
         hsv = cv.cvtColor(frame, cv.COLOR_BGR2HSV)
         if roi is not None:
@@ -97,39 +126,139 @@ class TableColorDetector:
             hsv = hsv[y:y + h, x:x + w]
         hist = cv.calcHist([hsv], [0, 1], None, [30, 32], [0, 180, 0, 256])
         cv.normalize(hist, hist, 0, 255, cv.NORM_MINMAX)
-        self.hist = hist
+        if add and self.hists:
+            self.hists.append(hist)
+        else:
+            self.hists = [hist]
 
     def mask(self, frame):
-        if self.hist is None:
+        if not self.hists:
             self.calibrate(frame)
         hsv = cv.cvtColor(frame, cv.COLOR_BGR2HSV)
-        bp = cv.calcBackProject([hsv], [0, 1], self.hist, [0, 180, 0, 256], 1)
+        # 책상·색종이 중 어느 하나라도 잘 맞으면 배경으로 본다
+        bp = None
+        for h in self.hists:
+            b = cv.calcBackProject([hsv], [0, 1], h, [0, 180, 0, 256], 1)
+            bp = b if bp is None else cv.max(bp, b)
         bp = cv.GaussianBlur(bp, (7, 7), 0)
         m = (bp < self.cfg["bp_threshold"]).astype(np.uint8) * 255
         k = np.ones((5, 5), np.uint8)
         m = cv.morphologyEx(m, cv.MORPH_OPEN, k, iterations=2)
         m = cv.morphologyEx(m, cv.MORPH_CLOSE, k, iterations=2)
-        r = self.cfg.get("ignore_rect")
-        if r is not None:
-            x, y, w, h = r
-            m[y:y + h, x:x + w] = 0
-        return m
+        return _apply_ignore(m, self.cfg)
 
     def detect(self, frame):
-        m = self.mask(frame)
-        contours, _ = cv.findContours(m, cv.RETR_EXTERNAL, cv.CHAIN_APPROX_SIMPLE)
-        H, W = frame.shape[:2]
-        max_area = self.cfg["max_area_ratio"] * H * W
-        dets = []
-        for c in contours:
-            area = cv.contourArea(c)
-            if not (self.cfg["min_area"] <= area <= max_area):
-                continue
-            x, y, w, h = cv.boundingRect(c)
-            mm = cv.moments(c)
-            cx, cy = mm["m10"] / mm["m00"], mm["m01"] / mm["m00"]
-            dets.append({"box": (x, y, w, h), "center": (cx, cy), "area": area, "score": 1.0})
-        return dets
+        return mask_to_detections(self.mask(frame), self.cfg)
+
+
+def mask_to_detections(m, cfg):
+    """물체 마스크(흰색=물체)에서 덩어리를 찾아 검출 목록으로 바꾼다."""
+    contours, _ = cv.findContours(m, cv.RETR_EXTERNAL, cv.CHAIN_APPROX_SIMPLE)
+    H, W = m.shape[:2]
+    max_area = cfg["max_area_ratio"] * H * W
+    dets = []
+    for c in contours:
+        area = cv.contourArea(c)
+        if not (cfg["min_area"] <= area <= max_area):
+            continue
+        x, y, w, h = cv.boundingRect(c)
+        thin, long_ = min(w, h), max(w, h)
+        if thin <= 2 * int(cfg.get("line_px", 9)) and long_ >= 5 * thin:
+            continue                      # 가늘고 긴 선 모양 (책상 이음매, 테두리) 제외
+        mm = cv.moments(c)
+        cx, cy = mm["m10"] / mm["m00"], mm["m01"] / mm["m00"]
+        dets.append({"box": (x, y, w, h), "center": (cx, cy), "area": area, "score": 1.0})
+    return dets
+
+
+def _apply_ignore(m, cfg):
+    r = cfg.get("ignore_rect")
+    if r is not None:
+        x, y, w, h = r
+        m[y:y + h, x:x + w] = 0
+    top = int(cfg.get("ignore_top_px") or 0)
+    if top > 0:
+        m[:top, :] = 0
+    return m
+
+
+class LabContrastDetector:
+    """책상과 "색이 다르거나 더 밝은/어두운" 영역을 물체로 검출한다 (기본 검출기).
+
+    - 색(채도) 차이: Lab 색공간의 a, b(색 성분)가 책상과 다른 픽셀. 그림자는 색은 그대로이고
+      밝기만 바뀌므로 물체로 잡히지 않는다.
+    - 밝기 차이: 주변 책상보다 확실히 밝거나 어두운 픽셀 (회색 책상 위 흰 부분, 검은 부분).
+      조명 얼룩에 강하도록 "주변 밝기"를 크게 흐린 영상으로 추정해 비교한다.
+    - 책상 색은 기본적으로 매 프레임 자동 추정(화면의 중앙값)이라 학습하지 않아도 된다.
+      물체가 화면 절반 이상을 덮으면 [책상 색 학습]으로 고정할 것.
+    - 색종이 색을 추가하면 그 색과 비슷한 픽셀은 제외한다.
+
+    한계: 화면을 크게 덮는 흰 물체(가까이서 본 A4 등)는 밝기 기준이 흐려져 일부만 잡힐 수 있다.
+    """
+
+    def __init__(self, cfg):
+        self.cfg = cfg
+        self.table_ab = None     # None이면 매 프레임 자동 추정
+        self.papers = []         # [(a, b, 허용 거리)]
+
+    calibrated = True
+
+    @property
+    def n_extra(self):
+        return len(self.papers)
+
+    def calibrate(self, frame, roi=None, add=False):
+        lab = cv.cvtColor(frame, cv.COLOR_BGR2LAB)
+        if roi is not None:
+            x, y, w, h = roi
+            lab = lab[y:y + h, x:x + w]
+        a = lab[:, :, 1].astype(np.float32)
+        b = lab[:, :, 2].astype(np.float32)
+        ma, mb = float(np.median(a)), float(np.median(b))
+        if add:
+            spread = float(np.median(np.hypot(a - ma, b - mb)))
+            self.papers.append((ma, mb, max(self.cfg["paper_tol"], 3.0 * spread)))
+        else:
+            self.table_ab = (ma, mb)
+            self.papers = []
+
+    def mask(self, frame):
+        cfg = self.cfg
+        lab = cv.cvtColor(frame, cv.COLOR_BGR2LAB)
+        L = lab[:, :, 0]
+        a = lab[:, :, 1].astype(np.float32)
+        b = lab[:, :, 2].astype(np.float32)
+        if self.table_ab is None:
+            ta, tb = float(np.median(a[::4, ::4])), float(np.median(b[::4, ::4]))
+        else:
+            ta, tb = self.table_ab
+        chroma = cv.magnitude(a - ta, b - tb)
+        m = chroma > cfg["chroma_thr"]
+
+        # 주변 밝기 추정: 작게 줄인 뒤 큰 중앙값 필터 → 물체보다 넓은 범위의 책상 밝기
+        H, W = L.shape
+        small = cv.resize(L, (80, 60), interpolation=cv.INTER_AREA)
+        bg = cv.resize(cv.medianBlur(small, 31), (W, H), interpolation=cv.INTER_LINEAR)
+        dL = L.astype(np.int16) - bg.astype(np.int16)
+        # 밝기로만 잡힌 영역은 가는 선(책상 이음매, 홈의 테두리, 반사선)을 지우고 더한다.
+        # 색이 있는 물체 부분은 그대로 두므로, 가는 물체 조각이 사라지지 않는다.
+        lum = ((dL > cfg["bright_thr"]) | (dL < -cfg["dark_thr"])).astype(np.uint8)
+        lp = int(cfg.get("line_px", 9))
+        if lp > 1:
+            lum = cv.morphologyEx(lum, cv.MORPH_OPEN, cv.getStructuringElement(cv.MORPH_ELLIPSE, (lp, lp)))
+        m |= lum.astype(bool)
+
+        for pa, pb, tol in self.papers:          # 색종이 색 제외
+            m &= cv.magnitude(a - pa, b - pb) > tol
+
+        m = m.astype(np.uint8) * 255
+        m = cv.morphologyEx(m, cv.MORPH_OPEN, np.ones((3, 3), np.uint8), iterations=1)
+        k = cv.getStructuringElement(cv.MORPH_ELLIPSE, (cfg["merge_px"], cfg["merge_px"]))
+        m = cv.morphologyEx(m, cv.MORPH_CLOSE, k, iterations=1)   # 한 물체의 조각들을 합침
+        return _apply_ignore(m, cfg)
+
+    def detect(self, frame):
+        return mask_to_detections(self.mask(frame), self.cfg)
 
 
 class YoloAgnosticDetector:
@@ -144,8 +273,9 @@ class YoloAgnosticDetector:
         self.model = YOLO(cfg["yolo_weights"])
 
     calibrated = True
+    n_extra = 0
 
-    def calibrate(self, frame, roi=None):
+    def calibrate(self, frame, roi=None, add=False):
         pass
 
     def detect(self, frame):
@@ -158,17 +288,146 @@ class YoloAgnosticDetector:
         return dets
 
 
+def _onnx_meta_without_ort(path):
+    """onnxruntime 없이 ONNX 파일 안의 Ultralytics 메타데이터(names, imgsz)를 읽는다."""
+    import ast
+    import re
+    data = open(path, "rb").read()
+    names, imgsz = {}, None
+    m = re.search(rb"\x0a\x05names\x12[\x00-\xff]{1,2}?(\{[^{}]*\})", data)
+    if m:
+        try:
+            names = {int(k): v for k, v in ast.literal_eval(m.group(1).decode("utf-8")).items()}
+        except Exception:
+            names = {}
+    m = re.search(rb"\x0a\x05imgsz\x12[\x00-\xff]{1,2}?(\[[^\]]*\])", data)
+    if m:
+        try:
+            imgsz = int(ast.literal_eval(m.group(1).decode("utf-8"))[0])
+        except Exception:
+            imgsz = None
+    return names, imgsz
+
+
+class OnnxYoloDetector:
+    """학습한 YOLO 모델(ONNX)로 검출한다. ultralytics·PyTorch 없이 동작한다.
+
+    - onnxruntime이 있으면 그것을, 없으면 OpenCV DNN을 쓴다 (pip install onnxruntime 권장).
+    - 클래스 이름과 입력 크기는 모델 파일 안의 정보에서 읽는다.
+    - cfg["yolo_classes"]에 이름 목록을 주면 그 클래스만 검출한다 (예: ["vinyl"]). None이면 전부.
+    """
+
+    def __init__(self, cfg):
+        self.cfg = cfg
+        path = cfg["onnx_path"]
+        self.names, self.imgsz = {}, 416
+        try:
+            import onnxruntime as ort
+            self.sess = ort.InferenceSession(path, providers=["CPUExecutionProvider"])
+            self.input_name = self.sess.get_inputs()[0].name
+            meta = self.sess.get_modelmeta().custom_metadata_map
+            self.backend = "onnxruntime"
+            if "names" in meta:
+                import ast
+                self.names = {int(k): v for k, v in ast.literal_eval(meta["names"]).items()}
+            if "imgsz" in meta:
+                import ast
+                self.imgsz = int(ast.literal_eval(meta["imgsz"])[0])
+        except ImportError:
+            self.sess = None
+            self.net = cv.dnn.readNetFromONNX(path)
+            self.backend = "opencv-dnn"
+            self.names, imgsz = _onnx_meta_without_ort(path)
+            self.imgsz = imgsz or self.imgsz
+        self.imgsz = int(cfg.get("yolo_imgsz") or self.imgsz)
+        if cfg.get("yolo_names"):
+            self.names = dict(enumerate(cfg["yolo_names"]))
+        want = cfg.get("yolo_classes")
+        self.keep = None if not want else {i for i, n in self.names.items() if n in want}
+        print("[OnnxYolo] %s, 입력 %d, 클래스 %s%s" % (
+            self.backend, self.imgsz, self.names,
+            "" if self.keep is None else ", 추적 대상 %s" % sorted(self.names[i] for i in self.keep)))
+
+    calibrated = True
+    n_extra = 0
+
+    def calibrate(self, frame, roi=None, add=False):
+        pass
+
+    def _letterbox(self, frame):
+        H, W = frame.shape[:2]
+        r = min(self.imgsz / float(H), self.imgsz / float(W))
+        nh, nw = int(round(H * r)), int(round(W * r))
+        top, left = (self.imgsz - nh) // 2, (self.imgsz - nw) // 2
+        canvas = np.full((self.imgsz, self.imgsz, 3), 114, np.uint8)
+        canvas[top:top + nh, left:left + nw] = cv.resize(frame, (nw, nh), interpolation=cv.INTER_LINEAR)
+        return canvas, r, left, top
+
+    def detect(self, frame):
+        cfg = self.cfg
+        img, r, dx, dy = self._letterbox(frame)
+        blob = cv.dnn.blobFromImage(img, 1 / 255.0, swapRB=True)          # (1, 3, S, S) RGB 0~1
+        if self.sess is not None:
+            out = self.sess.run(None, {self.input_name: blob})[0]
+        else:
+            self.net.setInput(blob)
+            out = self.net.forward()
+        pred = out[0].T                                                   # (N, 4 + 클래스 수)
+        scores_all = pred[:, 4:]
+        cls = scores_all.argmax(1)
+        score = scores_all[np.arange(len(cls)), cls]
+        ok = score >= cfg["yolo_conf"]
+        if self.keep is not None:
+            ok &= np.isin(cls, list(self.keep))
+        pred, cls, score = pred[ok], cls[ok], score[ok]
+        if len(pred) == 0:
+            return []
+        cx, cy, w, h = pred[:, 0], pred[:, 1], pred[:, 2], pred[:, 3]
+        x1 = (cx - w / 2 - dx) / r
+        y1 = (cy - h / 2 - dy) / r
+        bw, bh = w / r, h / r
+        boxes = np.stack([x1, y1, bw, bh], 1)
+        idx = cv.dnn.NMSBoxes(boxes.tolist(), score.tolist(), cfg["yolo_conf"], cfg.get("yolo_iou", 0.5))
+        H, W = frame.shape[:2]
+        dets = []
+        for i in np.array(idx).reshape(-1):
+            x, y, bw_, bh_ = boxes[i]
+            x0, y0 = max(0, int(x)), max(0, int(y))
+            x1_, y1_ = min(W, int(x + bw_)), min(H, int(y + bh_))
+            if x1_ <= x0 or y1_ <= y0:
+                continue
+            dets.append({"box": (x0, y0, x1_ - x0, y1_ - y0),
+                         "center": ((x0 + x1_) / 2.0, (y0 + y1_) / 2.0),
+                         "area": float((x1_ - x0) * (y1_ - y0)), "score": float(score[i]),
+                         "cls": self.names.get(int(cls[i]), str(int(cls[i])))})
+        return dets
+
+
 def make_detector(cfg):
+    if cfg["detector"] == "onnx":
+        return OnnxYoloDetector(cfg)
     if cfg["detector"] == "yolo":
         return YoloAgnosticDetector(cfg)
-    return TableColorDetector(cfg)
+    if cfg["detector"] == "table":
+        return TableColorDetector(cfg)
+    return LabContrastDetector(cfg)
 
 
 # ---------------------------------------------------------------------------
 # 목표 고정 (단일 물체 추적)
 # ---------------------------------------------------------------------------
 class TargetTracker:
-    """목표 하나를 고정하고 프레임마다 같은 물체를 따라간다."""
+    """목표 하나를 고정하고 프레임마다 같은 물체를 따라간다.
+
+    목표 고르기
+    - 학습 모델 검출(상자에 클래스·점수가 있음): **점수가 가장 높은** 물체를 고른다.
+    - 색·밝기 검출(점수 없음): 가장 큰 물체를 고른다.
+
+    목표 바꾸기 (학습 모델일 때만)
+    - 고정한 목표보다 점수가 switch_margin 이상 높은 물체가 switch_frames 프레임 연속 보이면 그쪽으로 바꾼다.
+      (예: 우유곽을 비닐로 잘못 본 낮은 점수 상자에 먼저 고정됐어도, 진짜 비닐이 보이면 넘어간다)
+    - 고정한 목표의 평균 점수가 min_track_score 아래로 떨어지면 놓고 다시 고른다.
+    """
 
     def __init__(self, cfg):
         self.cfg = cfg
@@ -177,22 +436,38 @@ class TargetTracker:
     def reset(self):
         self.center = None   # 평활된 중심 (x, y)
         self.box = None
+        self.cls = None
+        self.score = 0.0     # 목표 점수의 지수평균
         self.lost = 0
+        self.better = 0      # 더 나은 후보가 연속으로 보인 프레임 수
         self.visible = False
 
     @property
     def locked(self):
         return self.center is not None
 
+    @staticmethod
+    def _scored(dets):
+        return any("cls" in d for d in dets)
+
+    def _pick(self, dets):
+        if self._scored(dets):
+            return max(dets, key=lambda d: (d["score"], d["area"]))
+        return max(dets, key=lambda d: d["area"])
+
+    def _lock(self, d):
+        self.center, self.box, self.cls = d["center"], d["box"], d.get("cls")
+        self.score = float(d.get("score", 1.0))
+        self.lost, self.better, self.visible = 0, 0, True
+
     def update(self, dets):
         """검출 목록을 받아 목표 상태를 갱신한다. 목표가 이번 프레임에 보이면 True."""
+        cfg = self.cfg
         if not self.locked:
             if not dets:
                 self.visible = False
                 return False
-            first = max(dets, key=lambda d: d["area"])   # 가장 큰 물체부터
-            self.center, self.box, self.lost = first["center"], first["box"], 0
-            self.visible = True
+            self._lock(self._pick(dets))
             return True
 
         best, best_d = None, None
@@ -201,16 +476,37 @@ class TargetTracker:
             if best_d is None or dist < best_d:
                 best, best_d = d, dist
 
-        if best is not None and best_d <= self.cfg["max_jump"]:
-            a = self.cfg["smooth"]
-            self.center = (a * best["center"][0] + (1 - a) * self.center[0],
-                           a * best["center"][1] + (1 - a) * self.center[1])
-            self.box, self.lost, self.visible = best["box"], 0, True
+        matched = best if (best is not None and best_d <= cfg["max_jump"]) else None
+        scored = self._scored(dets)
+
+        # 더 확실한 다른 물체가 계속 보이면 목표를 바꾼다 (학습 모델일 때만)
+        if scored:
+            others = [d for d in dets if d is not matched]
+            cand = max(others, key=lambda d: d["score"]) if others else None
+            if cand is not None and cand["score"] >= self.score + cfg.get("switch_margin", 0.2):
+                self.better += 1
+                if self.better >= cfg.get("switch_frames", 5):
+                    self._lock(cand)
+                    return True
+            else:
+                self.better = 0
+
+        if matched is not None:
+            a = cfg["smooth"]
+            self.center = (a * matched["center"][0] + (1 - a) * self.center[0],
+                           a * matched["center"][1] + (1 - a) * self.center[1])
+            self.box, self.lost, self.visible = matched["box"], 0, True
+            if "cls" in matched:
+                self.cls = matched["cls"]
+                self.score = 0.7 * self.score + 0.3 * float(matched["score"])
+                if self.score < cfg.get("min_track_score", 0.3):     # 점수가 계속 낮으면 놓고 다시 고르기
+                    self.reset()
+                    return False
             return True
 
         self.lost += 1
         self.visible = False
-        if self.lost > self.cfg["lost_max"]:
+        if self.lost > cfg["lost_max"]:
             self.reset()
         return False
 
@@ -301,7 +597,19 @@ class ObjectTracking:
         self.centered_count = 0
 
     def calibrate_table(self, frame, roi=None):
+        """책상 색을 새로 학습한다 (추가했던 색종이 색은 지워짐)."""
         self.detector.calibrate(frame, roi)
+
+    def add_background_color(self, frame, roi=None):
+        """색종이처럼 물체가 아닌 색을 배경으로 추가한다. roi 기본값: 화면 가운데 상자."""
+        if roi is None:
+            roi = self.center_roi(frame)
+        self.detector.calibrate(frame, roi, add=True)
+
+    def center_roi(self, frame):
+        H, W = frame.shape[:2]
+        s = int(self.cfg.get("color_roi_size", 100))
+        return (W // 2 - s // 2, H // 2 - s // 2, s, s)
 
     @property
     def aligned(self):
@@ -314,6 +622,8 @@ class ObjectTracking:
         cfg = self.cfg
         H, W = frame.shape[:2]
         dets = self.detector.detect(frame)
+        top = cfg.get("ignore_top_px") or 0
+        dets = [d for d in dets if d["center"][1] >= top]   # 작업 영역 밖(화면 위쪽) 제외
         seen = self.tracker.update(dets)
 
         ex = ey = None
@@ -341,6 +651,7 @@ class ObjectTracking:
             "error": (ex, ey),
             "joints": list(self.joints),
             "aligned": self.aligned,
+            "target_cls": self.tracker.cls,
             "fps": self.fps,
         }
         return self._draw(frame.copy(), dets, state), state
@@ -365,9 +676,17 @@ class ObjectTracking:
     def _draw(self, img, dets, state):
         H, W = img.shape[:2]
         cv.drawMarker(img, (W // 2, H // 2), (255, 255, 255), cv.MARKER_CROSS, 30, 2)
+        top = int(self.cfg.get("ignore_top_px") or 0)
+        if top > 0:
+            cv.line(img, (0, top), (W, top), (255, 0, 255), 1)
+        rx, ry, rw, rh = self.center_roi(img)
+        cv.rectangle(img, (rx, ry), (rx + rw, ry + rh), (255, 255, 0), 1)   # 색종이 색 학습 영역
         for d in dets:
             x, y, w, h = d["box"]
             cv.rectangle(img, (x, y), (x + w, y + h), (160, 160, 160), 1)
+            if "cls" in d:
+                cv.putText(img, "%s %.2f" % (d["cls"], d["score"]), (x, max(15, y - 5)),
+                           cv.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 0), 2)
         if self.tracker.locked and self.tracker.box is not None:
             x, y, w, h = self.tracker.box
             color = (0, 255, 0) if state["visible"] else (0, 165, 255)
@@ -381,8 +700,10 @@ class ObjectTracking:
             "TRACK ON" if self.enabled else "TRACK OFF",
             "J%d=%.1f  J%d=%.1f" % (pj, self.joints[pj - 1], tj, self.joints[tj - 1]),
             "err=(%s, %s)" % ("-" if ex is None else "%.0f" % ex, "-" if ey is None else "%.0f" % ey),
-            "ALIGNED" if state["aligned"] else ("LOCKED" if state["locked"] else "SEARCHING"),
-            "%.1f FPS  dets=%d%s" % (state["fps"], state["detections"], "  (DRY RUN)" if self.arm.dry_run else ""),
+            ("ALIGNED" if state["aligned"] else ("LOCKED" if state["locked"] else "SEARCHING")) +
+            (" %s %.2f" % (self.tracker.cls, self.tracker.score) if self.tracker.locked and self.tracker.cls else ""),
+            "%.1f FPS  dets=%d  bg+%d%s" % (state["fps"], state["detections"], getattr(self.detector, "n_extra", 0),
+                                          "  (DRY RUN)" if self.arm.dry_run else ""),
         ]
         for i, t in enumerate(lines):
             cv.putText(img, t, (10, 25 + 24 * i), cv.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 0), 4)
@@ -438,3 +759,52 @@ def find_cameras(max_index=10):
             found.append(i)
             cap.release()
     return found
+
+
+# ---------------------------------------------------------------------------
+# 관찰 자세·관절 범위 저장/불러오기
+# ---------------------------------------------------------------------------
+POSE_FILE = "obs_pose.json"
+
+
+def save_pose_config(obs_pose, joint_limits, path=POSE_FILE, ignore_top_px=None):
+    """관찰 자세, 추적 범위(J1, J4), 화면 위쪽 제외 높이를 JSON 파일로 저장한다."""
+    import json
+    data = {"obs_pose": [int(round(j)) for j in obs_pose],
+            "joint_limits": {str(k): [int(round(min(v))), int(round(max(v)))] for k, v in joint_limits.items()}}
+    if ignore_top_px is not None:
+        data["ignore_top_px"] = int(ignore_top_px)
+    with open(path, "w") as f:
+        json.dump(data, f, indent=2)
+    return data
+
+
+def load_pose_config(path=POSE_FILE):
+    """저장된 관찰 자세와 추적 범위를 CONFIG 형식(dict)으로 돌려준다. 파일이 없으면 빈 dict."""
+    import json
+    import os
+    if not os.path.exists(path):
+        return {}
+    with open(path) as f:
+        data = json.load(f)
+    out = {}
+    if "obs_pose" in data:
+        out["obs_pose"] = list(data["obs_pose"])
+    if "joint_limits" in data:
+        out["joint_limits"] = {int(k): tuple(v) for k, v in data["joint_limits"].items()}
+    if "ignore_top_px" in data:
+        out["ignore_top_px"] = int(data["ignore_top_px"])
+    return out
+
+
+def union_detection(dets):
+    """여러 조각을 하나의 상자로 합친다 (한 장에 물체가 하나뿐일 때 라벨용)."""
+    if not dets:
+        return []
+    x0 = min(d["box"][0] for d in dets)
+    y0 = min(d["box"][1] for d in dets)
+    x1 = max(d["box"][0] + d["box"][2] for d in dets)
+    y1 = max(d["box"][1] + d["box"][3] for d in dets)
+    area = sum(d["area"] for d in dets)
+    return [{"box": (x0, y0, x1 - x0, y1 - y0), "center": ((x0 + x1) / 2.0, (y0 + y1) / 2.0),
+             "area": area, "score": 1.0}]
