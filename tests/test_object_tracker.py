@@ -210,6 +210,18 @@ def test_onnx_model_if_available():
     print("학습 모델: %d개 검출 (최고 점수 %.2f), 빈 화면 0개" % (len(dets), max(d["score"] for d in dets)))
 
 
+def test_merge_contained_boxes():
+    """한 물체에 큰 상자와 작은 상자가 같이 나오면 하나로 합친다."""
+    from object_tracker import _suppress_contained
+    d = lambda b, s: {"box": b, "center": (0, 0), "area": b[2] * b[3], "score": s, "cls": "vinyl"}
+    out = _suppress_contained([d((0, 0, 100, 100), 0.6), d((10, 10, 40, 40), 0.8), d((200, 200, 50, 50), 0.5)])
+    assert len(out) == 2
+    assert out[0]["box"] == (0, 0, 100, 100) and out[0]["score"] == 0.8 and out[0]["center"] == (50.0, 50.0)
+    assert len(_suppress_contained([d((0, 0, 10, 10), 0.9), d((100, 100, 10, 10), 0.5)], max_det=1)) == 1
+    other = dict(d((10, 10, 40, 40), 0.7), cls="carton")         # 다른 클래스는 합치지 않음
+    assert len(_suppress_contained([d((0, 0, 100, 100), 0.6), other])) == 2
+
+
 if __name__ == "__main__":
     test_single_object_converges()
     test_locks_largest_and_ignores_other()
@@ -223,5 +235,6 @@ if __name__ == "__main__":
     test_prefers_higher_score_target()
     test_switches_from_wrong_lock()
     test_drops_low_score_target()
+    test_merge_contained_boxes()
     test_onnx_model_if_available()
     print("모든 테스트 통과")

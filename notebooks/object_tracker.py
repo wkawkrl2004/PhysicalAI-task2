@@ -63,6 +63,8 @@ CONFIG = {
     "onnx_path": "best.onnx",       # [onnx] 학습한 모델 파일 (노트북과 같은 폴더 기준)
     "yolo_conf": 0.4,               # [onnx/yolo] 이 점수 이상만 물체로 봄
     "yolo_iou": 0.5,                # [onnx] 겹친 상자 정리(NMS) 기준
+    "yolo_contain": 0.7,            # [onnx] 작은 상자가 이 비율 이상 큰 상자 안에 들어 있으면 같은 물체로 보고 하나로 합침 (None이면 끔)
+    "yolo_max_det": None,           # [onnx] 점수 높은 순으로 최대 몇 개만 남길지 (None이면 전부)
     "yolo_classes": None,           # [onnx] 추적할 클래스 이름 목록 (예: ["vinyl"]). None이면 전부
     "yolo_imgsz": None,             # [onnx] 입력 크기. None이면 모델 정보에서 읽음
     "yolo_names": None,             # [onnx] 클래스 이름. None이면 모델 정보에서 읽음
@@ -400,7 +402,41 @@ class OnnxYoloDetector:
                          "center": ((x0 + x1_) / 2.0, (y0 + y1_) / 2.0),
                          "area": float((x1_ - x0) * (y1_ - y0)), "score": float(score[i]),
                          "cls": self.names.get(int(cls[i]), str(int(cls[i])))})
-        return dets
+        return _suppress_contained(dets, cfg.get("yolo_contain"), cfg.get("yolo_max_det"))
+
+
+def _suppress_contained(dets, contain=0.7, max_det=None):
+    """한 물체에 상자가 여러 개 나올 때 정리한다.
+
+    점수 높은 상자부터 보면서, 이미 남긴 상자와 겹친 넓이가 작은 쪽 넓이의 contain 이상인
+    (= 한쪽이 대부분 다른 쪽 안에 들어 있는) 같은 클래스 상자는 하나로 합친다.
+    합친 상자는 두 상자를 모두 덮는 크기, 점수는 높은 쪽. NMS(IoU)는 크기가 많이 다른 상자를 못 지운다.
+    """
+    dets = sorted(dets, key=lambda d: -d.get("score", 1.0))
+    keep = []
+    for d in dets:
+        x, y, w, h = d["box"]
+        dup = False
+        if contain:
+            for k in keep:
+                if k.get("cls") != d.get("cls"):
+                    continue
+                kx, ky, kw, kh = k["box"]
+                iw = max(0, min(x + w, kx + kw) - max(x, kx))
+                ih = max(0, min(y + h, ky + kh) - max(y, ky))
+                if iw * ih >= contain * min(w * h, kw * kh):
+                    x0, y0 = min(x, kx), min(y, ky)
+                    x1, y1 = max(x + w, kx + kw), max(y + h, ky + kh)
+                    k["box"] = (x0, y0, x1 - x0, y1 - y0)
+                    k["center"] = ((x0 + x1) / 2.0, (y0 + y1) / 2.0)
+                    k["area"] = float((x1 - x0) * (y1 - y0))
+                    dup = True
+                    break
+        if not dup:
+            keep.append(d)
+        if max_det and len(keep) >= max_det:
+            break
+    return keep
 
 
 def make_detector(cfg):
