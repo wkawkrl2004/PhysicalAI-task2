@@ -95,6 +95,23 @@ def test_task_points():
     assert img.any()
 
 
+def test_height_correction():
+    # 카메라가 (20, 0) 바로 위 40cm. 높이 10cm인 점이 (30, 0)에 보이면 실제로는 20 + 10*(1-10/40) = 27.5
+    x, y = tc.correct_height(30, 0, (20, 0), 40, 10)
+    assert abs(x - 27.5) < 1e-9 and y == 0
+    assert tc.correct_height(30, 5, None, 40, 10) == (30, 5)
+    c = tc.TopCalib.fit([w2i(*p) for p in WORLD], WORLD, (640, 480))
+    u, v = w2i(30, -5)
+    det = {"box": (int(u) - 20, int(v) - 20, 40, 40), "score": 0.9, "cls": "yogurt"}
+    g = (25.0, 0.0)
+    out = tc.locate(c, [det], "center", cam_height=40, cam_pos=g, heights={"yogurt": 8})
+    rx, ry = out[0]["raw_world"]
+    ex, ey = tc.correct_height(rx, ry, g, 40, 4)          # 상자 중심 → 높이의 절반
+    assert abs(out[0]["world"][0] - ex) < 1e-9 and abs(out[0]["world"][1] - ey) < 1e-9
+    gc = tc.camera_ground_point(c, "center")
+    assert gc == c.img_to_world(320, 240)
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

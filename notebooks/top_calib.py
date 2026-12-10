@@ -104,12 +104,55 @@ def box_point(det, mode="bottom"):
     return x + w / 2.0, y + h * 0.8
 
 
-def locate(calib, dets, mode="bottom"):
-    """검출 목록에 책상 좌표를 붙인다: d["world"]=(x, y), d["polar"]=(r, θ)."""
+# 물체 종류별 대략적인 높이 (cm). 실제 물체를 재서 고칠 것
+OBJ_HEIGHT = {"a4": 1.0, "carton": 7.0, "vinyl": 1.0, "yakult": 4.0, "yogurt": 7.0}
+
+
+def camera_ground_point(calib, cam_pos="center"):
+    """탑뷰 카메라 바로 아래 책상 지점 (cm).
+
+    cam_pos="center": 카메라가 거의 수직으로 내려다본다고 보고 화면 가운데를 쓴다.
+    (x, y)를 주면 그 값을 쓴다 (실을 늘어뜨려 카메라 바로 아래를 재면 정확하다).
+    """
+    if cam_pos is None:
+        return None
+    if isinstance(cam_pos, str):
+        W, H = calib.image_size or (640, 480)
+        return calib.img_to_world(W / 2.0, H / 2.0)
+    return float(cam_pos[0]), float(cam_pos[1])
+
+
+def correct_height(x, y, ground, cam_height, h):
+    """높이 h(cm)인 점이 책상 위 (x, y)에 있는 것처럼 보일 때, 실제 바닥 위치.
+
+    카메라에서 보면 높은 점일수록 카메라 바로 아래 지점(ground)에서 바깥쪽으로 밀려 보인다.
+    실제 위치 = ground + (보이는 위치 - ground) × (1 - h / cam_height)
+    """
+    if ground is None or not cam_height or not h:
+        return x, y
+    k = 1.0 - float(h) / float(cam_height)
+    return ground[0] + (x - ground[0]) * k, ground[1] + (y - ground[1]) * k
+
+
+def locate(calib, dets, mode="center", cam_height=None, cam_pos="center", heights=None):
+    """검출 목록에 책상 좌표를 붙인다: d["world"]=(x, y), d["polar"]=(r, θ).
+
+    cam_height(cm)를 주면 물체 높이에 따른 어긋남을 고친다 (높이차 보정).
+    상자 중심은 대략 물체 높이의 절반 지점이 보인 것이라고 보고 h/2로 보정한다.
+    heights: {클래스: 높이 cm}. 없으면 OBJ_HEIGHT.
+    """
+    heights = OBJ_HEIGHT if heights is None else heights
+    ground = camera_ground_point(calib, cam_pos) if cam_height else None
     out = []
     for d in dets:
         d = dict(d)
         x, y = calib.img_to_world(*box_point(d, mode))
+        if ground is not None:
+            h = heights.get(d.get("cls"), 0.0)
+            if mode == "center":
+                h = h / 2.0
+            d["raw_world"] = (x, y)
+            x, y = correct_height(x, y, ground, cam_height, h)
         d["world"], d["polar"] = (x, y), polar(x, y)
         out.append(d)
     return out
