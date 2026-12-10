@@ -1,4 +1,13 @@
-"""카메라 2대(손목 카메라 + 탑뷰 카메라)를 동시에 켜는 도구.
+"""카메라 2대(손목 USB 카메라 + 탑뷰 CSI 카메라)를 동시에 켜는 도구.
+
+카메라 지정 방법 (source)
+- 숫자 (예: 0)          : USB 카메라 /dev/video0 (OpenCV V4L2)
+- "csi" 또는 "csi:0"    : 라즈베리파이 CSI 카메라. Picamera2 → GStreamer libcamerasrc 순서로 시도
+- "picam" / "picam:1"   : Picamera2로만 열기 (Pi 5에 CSI 포트가 2개라 번호 0, 1)
+- "tcp://호스트:포트"     : 호스트에서 rpicam-vid로 보내는 영상 받기 (Docker 안에서 CSI가 안 열릴 때)
+- 그 밖의 문자열         : OpenCV에 그대로 전달 (GStreamer 파이프라인, rtsp 주소 등)
+
+Pi 5의 CSI 카메라는 /dev/video*를 OpenCV로 직접 열 수 없고 libcamera를 거쳐야 한다.
 
 - list_cameras(): 라즈베리파이에서 실제 카메라만 골라 (번호, 이름) 목록을 돌려준다.
   (pispbe, rpivid, rp1-cfe 같은 카메라가 아닌 장치와 메타데이터 장치는 뺀다)
@@ -65,18 +74,116 @@ def list_cameras(verbose=True):
     return found
 
 
+class PiCam2Cap:
+    """Picamera2(libcamera)로 CSI 카메라를 열고 OpenCV VideoCapture처럼 read()를 제공한다."""
+
+    def __init__(self, num=0, width=640, height=480, fps=15):
+        from picamera2 import Picamera2       # Raspberry Pi OS: sudo apt install python3-picamera2
+        self.cam = Picamera2(num)
+        # Picamera2의 "RGB888"은 메모리 순서가 B,G,R이라 OpenCV에 바로 쓸 수 있다
+        cfg = self.cam.create_video_configuration(main={"size": (width, height), "format": "RGB888"},
+                                                  controls={"FrameRate": float(fps or 30)})
+        self.cam.configure(cfg)
+        self.cam.start()
+        time.sleep(0.5)
+
+    def read(self):
+        try:
+            return True, self.cam.capture_array()
+        except Exception:
+            return False, None
+
+    def set(self, *args):
+        return False
+
+    def release(self):
+        try:
+            self.cam.stop()
+            self.cam.close()
+        except Exception:
+            pass
+
+
+def _gst_libcamera(width, height, fps):
+    return ("libcamerasrc ! video/x-raw,width=%d,height=%d,framerate=%d/1 ! videoconvert ! "
+            "video/x-raw,format=BGR ! appsink drop=1 max-buffers=1" % (width, height, int(fps or 30)))
+
+
+def _check(cap):
+    """열린 캡처가 실제로 프레임을 주는지 확인. 아니면 닫고 None."""
+    if cap is None:
+        return None
+    if hasattr(cap, "isOpened") and not cap.isOpened():
+        cap.release()
+        return None
+    for _ in range(20):
+        ok, f = cap.read()
+        if ok and f is not None:
+            return cap
+        time.sleep(0.1)
+    cap.release()
+    return None
+
+
+def open_source(source, width=640, height=480, fps=15, verbose=True):
+    """source(숫자/"csi"/"picam:N"/"tcp://..."/파이프라인)를 열어 read()가 되는 객체를 돌려준다. 실패하면 None."""
+    def log(msg):
+        if verbose:
+            print("[camera %s] %s" % (source, msg))
+
+    if isinstance(source, int) or (isinstance(source, str) and source.isdigit()):
+        cap = open_camera(int(source), width, height, verbose=False)
+        if cap is not None and fps:
+            cap.set(cv.CAP_PROP_FPS, fps)
+        log("USB 카메라 " + ("열림" if cap is not None else "실패"))
+        return cap
+
+    s = str(source).strip()
+    kind, _, num = s.partition(":")
+    if kind.lower() in ("csi", "picam") and (num == "" or num.isdigit()):
+        n = int(num) if num.isdigit() else 0
+        try:
+            cap = _check(PiCam2Cap(n, width, height, fps))
+            if cap is not None:
+                log("Picamera2로 열림")
+                return cap
+        except Exception as e:  # picamera2 없음, 카메라 없음, 다른 프로그램이 사용 중
+            log("Picamera2 실패: %s" % (e,))
+        if kind.lower() == "picam":
+            return None
+        cap = _check(cv.VideoCapture(_gst_libcamera(width, height, fps), cv.CAP_GSTREAMER))
+        log("GStreamer libcamerasrc " + ("열림" if cap is not None else "실패"))
+        return cap
+
+    backend = cv.CAP_GSTREAMER if "!" in s else cv.CAP_FFMPEG
+    cap = _check(cv.VideoCapture(s, backend))
+    log(("열림" if cap is not None else "실패"))
+    return cap
+
+
+def list_csi_cameras():
+    """연결된 CSI 카메라 정보 목록 (Picamera2가 있을 때). 없으면 빈 목록."""
+    try:
+        from picamera2 import Picamera2
+        return Picamera2.global_camera_info()
+    except Exception:
+        return []
+
+
 class CameraStream:
     """카메라 하나를 백그라운드 스레드로 계속 읽고, 가장 최근 프레임만 들고 있는다."""
 
     def __init__(self, index, width=640, height=480, fps=15, name=None, cap=None):
-        self.index, self.name = index, name or "cam%d" % index
-        self.cap = cap if cap is not None else open_camera(index, width, height, verbose=False)
+        """index: 카메라 지정 (숫자, "csi", "picam:0", "tcp://..." 등. 파일 맨 위 설명 참고)."""
+        self.index, self.name = index, name or "cam%s" % (index,)
+        self.cap = cap if cap is not None else open_source(index, width, height, fps, verbose=False)
         if self.cap is None:
-            raise RuntimeError(
-                "%s(%d번) 카메라를 열지 못했어요. 번호 확인, 다른 노트북 종료, "
-                "두 카메라를 서로 다른 USB 포트(가능하면 파란 USB 3.0 포트)에 꽂아 보세요." % (self.name, index))
-        if fps and cap is None:
-            self.cap.set(cv.CAP_PROP_FPS, fps)
+            if isinstance(index, int) or str(index).isdigit():
+                hint = "번호 확인, 카메라를 쓰는 다른 노트북 종료"
+            else:
+                hint = ("CSI 카메라라면: 리본 케이블 방향·연결 확인, 다른 프로그램(rpicam-*)이 쓰고 있지 않은지 확인. "
+                        "Docker 안에서 Picamera2가 없으면 호스트에서 rpicam-vid로 영상을 보내고 'tcp://...'로 받으세요")
+            raise RuntimeError("%s(%s) 카메라를 열지 못했어요. %s." % (self.name, index, hint))
         self.frame = None
         self.frame_id = 0           # 새 프레임이 들어올 때마다 1씩 증가
         self.fps = 0.0
@@ -118,15 +225,20 @@ class CameraStream:
     release = stop
 
 
+def _norm(src):
+    return int(src) if isinstance(src, int) or (isinstance(src, str) and src.isdigit()) else str(src)
+
+
 def save_camera_config(wrist, top, path=CAMERA_FILE):
-    data = {"wrist": int(wrist), "top": int(top)}
+    """손목·탑뷰 카메라 지정값 저장 (숫자 또는 "csi", "tcp://..." 같은 문자열)."""
+    data = {"wrist": _norm(wrist), "top": _norm(top)}
     with open(path, "w") as f:
         json.dump(data, f, indent=2)
     return data
 
 
 def load_camera_config(path=CAMERA_FILE):
-    """{"wrist": 번호, "top": 번호}. 파일이 없으면 빈 dict."""
+    """{"wrist": 지정값, "top": 지정값}. 파일이 없으면 빈 dict."""
     if not os.path.exists(path):
         return {}
     with open(path) as f:
