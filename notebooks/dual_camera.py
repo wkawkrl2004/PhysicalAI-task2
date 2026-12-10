@@ -373,3 +373,24 @@ def side_by_side(frames, labels, height=360):
         cv.putText(tile, label, (10, 28), cv.FONT_HERSHEY_SIMPLEX, 0.8, (0, 255, 255), 2)
         tiles.append(tile)
     return np.hstack(tiles)
+
+
+def draw_detections(img, dets, color=(0, 255, 0)):
+    """검출 상자와 "클래스 점수"를 그린다 (img를 직접 고친다)."""
+    for d in dets:
+        x, y, w, h = d["box"]
+        cv.rectangle(img, (x, y), (x + w, y + h), color, 2)
+        label = "%s %.2f" % (d.get("cls", "obj"), d.get("score", 1.0))
+        cv.putText(img, label, (x, max(15, y - 5)), cv.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 0), 4)
+        cv.putText(img, label, (x, max(15, y - 5)), cv.FONT_HERSHEY_SIMPLEX, 0.6, color, 2)
+    return img
+
+
+def summarize(dets):
+    """검출 목록을 "vinyl 2개 (최고 0.85)" 같은 글로 요약."""
+    if not dets:
+        return "없음"
+    by = {}
+    for d in dets:
+        by.setdefault(d.get("cls", "obj"), []).append(d.get("score", 1.0))
+    return ", ".join("%s %d개 (최고 %.2f)" % (k, len(v), max(v)) for k, v in sorted(by.items()))
