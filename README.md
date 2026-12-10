@@ -48,7 +48,7 @@ docs/        설계 문서
 | `notebooks/object_tracker.py` | 위 노트북이 쓰는 코드: 검출기(ONNX YOLO, 색·밝기, COCO YOLO), 점수 기반 목표 고르기·바꾸기, PID, 카메라 열기, 자세 저장/불러오기 |
 | `notebooks/collect_images.ipynb` | 학습용 사진 수집 (수동/자동 저장, 찍을 때마다 자세 무작위 변경, 선택하면 라벨 초안 저장) |
 | `notebooks/collect_utils.py` | 위 노트북이 쓰는 저장·라벨 변환 코드, 이미 찍은 사진에 라벨 초안 붙이기(`label_existing`), 데이터 요약(`dataset_summary`) |
-| `notebooks/train_yolo_colab.ipynb` | Colab에서 YOLO11n 학습 (내 형식/Roboflow 형식 모두 읽음, 80/20 다시 나눔) → NCNN/ONNX 내보내기 |
+| `notebooks/train_yolo_colab.ipynb` | Colab에서 Roboflow 데이터(YOLOv8 zip)로 YOLO11n 학습: 장면 종류(단독/섞임) 인식, 연속 사진 묶어서 학습/검증 나누기, 용도(손목/탑뷰/둘 다)별 입력 크기·증강, 섞인 사진만 따로 평가, 추천 conf, ONNX 내보내기 |
 | `notebooks/dual_camera_view.ipynb` | 손목 카메라 + 탑뷰 카메라를 동시에 켜서 나란히 보기, 두 화면 같은 순간 저장(`captures/`), 카메라 번호를 `cameras.json`에 저장 |
 | `notebooks/dual_camera.py` | 위 노트북이 쓰는 코드: 실제 카메라만 찾기, 카메라별 스레드로 최신 프레임 읽기 |
 | `notebooks/capture_pairs.ipynb` | 학습용 사진 찍기: 손목·탑뷰를 나란히 보며 스페이스바로 촬영 (둘 다 같은 번호로 / 손목만 / 탑뷰만), `dataset/pairs_.../wrist`, `top` 폴더에 저장 |
