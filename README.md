@@ -49,5 +49,8 @@ docs/        설계 문서
 | `notebooks/collect_images.ipynb` | 학습용 사진 수집 (수동/자동 저장, 찍을 때마다 자세 무작위 변경, 선택하면 라벨 초안 저장) |
 | `notebooks/collect_utils.py` | 위 노트북이 쓰는 저장·라벨 변환 코드, 이미 찍은 사진에 라벨 초안 붙이기(`label_existing`), 데이터 요약(`dataset_summary`) |
 | `notebooks/train_yolo_colab.ipynb` | Colab에서 YOLO11n 학습 (내 형식/Roboflow 형식 모두 읽음, 80/20 다시 나눔) → NCNN/ONNX 내보내기 |
+| `notebooks/dual_camera_view.ipynb` | 손목 카메라 + 탑뷰 카메라를 동시에 켜서 나란히 보기, 두 화면 같은 순간 저장(`captures/`), 카메라 번호를 `cameras.json`에 저장 |
+| `notebooks/dual_camera.py` | 위 노트북이 쓰는 코드: 실제 카메라만 찾기, 카메라별 스레드로 최신 프레임 읽기 |
 | `tests/test_object_tracker.py` | 카메라·로봇 없이 돌리는 시뮬레이션 테스트: 추적 수렴, 색종이·책상 처리, 점수 기반 목표 선택·바꾸기 (`python3 tests/test_object_tracker.py`) |
 | `tests/test_collect_utils.py` | 수집 도구 테스트 (`python3 tests/test_collect_utils.py`) |
+| `tests/test_dual_camera.py` | 카메라 2대 도구 테스트 (`python3 tests/test_dual_camera.py`) |
