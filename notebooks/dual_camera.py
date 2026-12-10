@@ -197,6 +197,17 @@ def open_tcp(url, verbose=True):
     return None
 
 
+def _has_libcamerasrc():
+    """GStreamer libcamerasrc 플러그인이 있는지 (gst-inspect-1.0로 확인, 최대 5초)."""
+    import subprocess
+    try:
+        r = subprocess.run(["gst-inspect-1.0", "libcamerasrc"], stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, timeout=5)
+        return r.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
 def _gst_libcamera(width, height, fps):
     return ("libcamerasrc ! video/x-raw,width=%d,height=%d,framerate=%d/1 ! videoconvert ! "
             "video/x-raw,format=BGR ! appsink drop=1 max-buffers=1" % (width, height, int(fps or 30)))
@@ -243,6 +254,10 @@ def open_source(source, width=640, height=480, fps=15, verbose=True):
         except Exception as e:  # picamera2 없음, 카메라 없음, 다른 프로그램이 사용 중
             log("Picamera2 실패: %s" % (e,))
         if kind.lower() == "picam":
+            return None
+        if not _has_libcamerasrc():
+            # 없는 플러그인으로 파이프라인을 열면 OpenCV가 한참 멈출 수 있어서 미리 확인한다
+            log("GStreamer libcamerasrc 없음 → 호스트에서 rpicam-vid로 보내고 'tcp://...'로 받으세요")
             return None
         cap = _check(cv.VideoCapture(_gst_libcamera(width, height, fps), cv.CAP_GSTREAMER))
         log("GStreamer libcamerasrc " + ("열림" if cap is not None else "실패"))
