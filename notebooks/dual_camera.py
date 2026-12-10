@@ -23,10 +23,12 @@ import glob
 import json
 import os
 import re
+import socket
 import threading
 import time
 
 import cv2 as cv
+import numpy as np
 
 from object_tracker import open_camera
 
@@ -104,6 +106,97 @@ class PiCam2Cap:
             pass
 
 
+class TcpMjpegCap:
+    """rpicam-vid --codec mjpeg --listen -o tcp://0.0.0.0:포트 로 보내는 영상을 직접 받는다.
+
+    OpenCV의 FFMPEG 지원 여부와 관계없이 동작하도록, 소켓에서 JPEG 시작(FFD8)·끝(FFD9) 표시로
+    한 장씩 잘라 cv.imdecode로 푼다.
+    """
+
+    def __init__(self, host, port, timeout=5.0):
+        self.host, self.port = host, port
+        self.sock = socket.create_connection((host, port), timeout=timeout)
+        self.sock.settimeout(timeout)
+        self.buf = b""
+
+    def read(self):
+        try:
+            while True:
+                start = self.buf.find(b"\xff\xd8")
+                if start >= 0:
+                    end = self.buf.find(b"\xff\xd9", start + 2)
+                    if end >= 0:
+                        jpg, self.buf = self.buf[start:end + 2], self.buf[end + 2:]
+                        f = cv.imdecode(np.frombuffer(jpg, np.uint8), cv.IMREAD_COLOR)
+                        if f is not None:
+                            return True, f
+                        continue
+                    self.buf = self.buf[start:]          # 시작 앞의 쓰레기 버림
+                elif len(self.buf) > 1:
+                    self.buf = self.buf[-1:]
+                chunk = self.sock.recv(65536)
+                if not chunk:                            # 보내는 쪽이 끊음
+                    return False, None
+                self.buf += chunk
+                if len(self.buf) > 8 * 1024 * 1024:      # 비정상적으로 쌓이면 비움
+                    self.buf = b""
+        except (socket.timeout, OSError):
+            return False, None
+
+    def set(self, *args):
+        return False
+
+    def isOpened(self):
+        return True
+
+    def release(self):
+        try:
+            self.sock.close()
+        except OSError:
+            pass
+
+
+def _default_gateway():
+    """Docker 컨테이너에서 본 호스트 주소(기본 게이트웨이). 모르면 None."""
+    try:
+        with open("/proc/net/route") as f:
+            for line in f.readlines()[1:]:
+                parts = line.split()
+                if parts[1] == "00000000":
+                    g = int(parts[2], 16)
+                    return ".".join(str((g >> (8 * i)) & 255) for i in range(4))
+    except (OSError, IndexError, ValueError):
+        pass
+    return None
+
+
+def open_tcp(url, verbose=True):
+    """tcp://호스트:포트 연결. 실패하면 컨테이너의 호스트 주소들(게이트웨이, 172.17.0.1)로도 시도."""
+    m = re.match(r"tcp://([^:/]+):(\d+)", url)
+    if not m:
+        return None
+    host, port = m.group(1), int(m.group(2))
+    hosts = [host]
+    for h in (_default_gateway(), "172.17.0.1"):
+        if h and h not in hosts:
+            hosts.append(h)
+    for h in hosts:
+        try:
+            cap = _check(TcpMjpegCap(h, port))
+            if cap is not None:
+                if verbose:
+                    print("[camera %s] %s:%d 에 연결됨" % (url, h, port))
+                return cap
+            reason = "연결은 됐는데 영상이 안 옴 (rpicam-vid에 --codec mjpeg가 있는지 확인)"
+        except ConnectionRefusedError:
+            reason = "연결 거부: 이 주소에서 기다리는 프로그램이 없음 (rpicam-vid가 안 켜졌거나 주소가 다름)"
+        except (socket.timeout, OSError) as e:
+            reason = "연결 실패: %s" % (e,)
+        if verbose:
+            print("[camera %s] %s:%d → %s" % (url, h, port, reason))
+    return None
+
+
 def _gst_libcamera(width, height, fps):
     return ("libcamerasrc ! video/x-raw,width=%d,height=%d,framerate=%d/1 ! videoconvert ! "
             "video/x-raw,format=BGR ! appsink drop=1 max-buffers=1" % (width, height, int(fps or 30)))
@@ -155,6 +248,9 @@ def open_source(source, width=640, height=480, fps=15, verbose=True):
         log("GStreamer libcamerasrc " + ("열림" if cap is not None else "실패"))
         return cap
 
+    if s.lower().startswith("tcp://"):
+        return open_tcp(s, verbose)
+
     backend = cv.CAP_GSTREAMER if "!" in s else cv.CAP_FFMPEG
     cap = _check(cv.VideoCapture(s, backend))
     log(("열림" if cap is not None else "실패"))
@@ -176,10 +272,13 @@ class CameraStream:
     def __init__(self, index, width=640, height=480, fps=15, name=None, cap=None):
         """index: 카메라 지정 (숫자, "csi", "picam:0", "tcp://..." 등. 파일 맨 위 설명 참고)."""
         self.index, self.name = index, name or "cam%s" % (index,)
-        self.cap = cap if cap is not None else open_source(index, width, height, fps, verbose=False)
+        self.cap = cap if cap is not None else open_source(index, width, height, fps, verbose=True)
         if self.cap is None:
             if isinstance(index, int) or str(index).isdigit():
                 hint = "번호 확인, 카메라를 쓰는 다른 노트북 종료"
+            elif str(index).lower().startswith("tcp://"):
+                hint = ("위에 주소별 실패 이유가 있어요. 호스트 터미널에서 rpicam-vid ... --listen -o tcp://0.0.0.0:포트 가 "
+                        "켜져서 기다리고 있는지, 포트 번호가 같은지 확인하세요")
             else:
                 hint = ("CSI 카메라라면: 리본 케이블 방향·연결 확인, 다른 프로그램(rpicam-*)이 쓰고 있지 않은지 확인. "
                         "Docker 안에서 Picamera2가 없으면 호스트에서 rpicam-vid로 영상을 보내고 'tcp://...'로 받으세요")

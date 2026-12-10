@@ -81,6 +81,31 @@ def test_side_by_side():
     assert out.shape == (240, 640, 3)
 
 
+def test_tcp_mjpeg_stream():
+    import socket, threading
+    import cv2 as cv
+    srv = socket.socket(); srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    srv.bind(("127.0.0.1", 0)); srv.listen(1); port = srv.getsockname()[1]
+
+    def serve():
+        c, _ = srv.accept()
+        try:
+            for i in range(60):
+                data = cv.imencode(".jpg", np.full((48, 64, 3), 100, np.uint8))[1].tobytes()
+                for k in range(0, len(data), 333):          # 잘게 나눠 보내도 한 장씩 잘라야 함
+                    c.sendall(data[k:k + 333])
+                time.sleep(0.01)
+        except OSError:
+            pass
+        c.close()
+    threading.Thread(target=serve, daemon=True).start()
+    s = dual_camera.CameraStream("tcp://127.0.0.1:%d" % port, name="top")
+    time.sleep(0.3)
+    ok, f = s.read()
+    assert ok and f.shape == (48, 64, 3) and abs(int(f[0, 0, 0]) - 100) < 5
+    s.stop(); srv.close()
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):
