@@ -44,8 +44,30 @@ def test_random_pose_within_limits():
     print("무작위 자세 범위: 정상")
 
 
+def test_pair_writer():
+    import csv as _csv
+    import tempfile
+    import numpy as np
+    from collect_utils import PairWriter
+    with tempfile.TemporaryDirectory() as d:
+        w = PairWriter(d, "s")
+        f = np.full((48, 64, 3), 120, np.uint8)
+        p1 = w.save({"wrist": f, "top": f}, joints=[90, 135, 0, 0, 90, 30], note="vinyl")
+        p2 = w.save({"wrist": None, "top": f})
+        p3 = w.save({"wrist": f})
+        assert w.save({"wrist": None, "top": None}) == {}
+        assert p1["wrist"].endswith("wrist/00001.jpg") and p1["top"].endswith("top/00001.jpg")
+        assert list(p2) == ["top"] and p2["top"].endswith("00002.jpg") and p3["wrist"].endswith("00003.jpg")
+        assert w.n == {"wrist": 2, "top": 2}
+        rows = list(_csv.reader(open(w.meta_path)))
+        assert [r[2] for r in rows[1:]] == ["wrist+top", "top", "wrist"] and rows[1][5] == "90" and rows[1][-1] == "vinyl"
+        w2 = PairWriter(d, "s")                     # 이어서 찍으면 번호가 이어짐
+        assert w2.count == 3 and w2.n == {"wrist": 2, "top": 2}
+
+
 if __name__ == "__main__":
     test_yolo_lines()
     test_writer()
     test_random_pose_within_limits()
+    test_pair_writer()
     print("모든 테스트 통과")

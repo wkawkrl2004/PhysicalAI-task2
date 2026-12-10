@@ -152,3 +152,53 @@ def dataset_summary(root="dataset"):
         n_img = len([n for n in os.listdir(os.path.join(d, "images")) if n.endswith(".jpg")])
         lbls = [n for n in os.listdir(os.path.join(d, "labels")) if n.endswith(".txt") and n != "classes.txt"]
         print("%s: 사진 %d장, 라벨 %d개" % (s, n_img, len(lbls)))
+
+
+class PairWriter:
+    """손목·탑뷰 사진을 같은 번호로 저장한다 (둘 다, 손목만, 탑뷰만).
+
+    dataset/<세션>/wrist/00001.jpg, dataset/<세션>/top/00001.jpg  ← 같은 번호 = 같은 순간
+    dataset/<세션>/meta.csv: 번호, 시간, 모드, 파일, 관절값, 선명도, 물체 메모
+    카메라별 폴더를 그대로 Roboflow에 올리거나, 둘을 합쳐 한 데이터셋으로 쓸 수 있다.
+    """
+
+    CAMS = ("wrist", "top")
+
+    def __init__(self, root="dataset", session=None):
+        session = session or time.strftime("pairs_%Y%m%d_%H%M%S")
+        self.dir = os.path.join(root, session)
+        for c in self.CAMS:
+            os.makedirs(os.path.join(self.dir, c), exist_ok=True)
+        self.meta_path = os.path.join(self.dir, "meta.csv")
+        if not os.path.exists(self.meta_path):
+            with open(self.meta_path, "w", newline="") as f:
+                csv.writer(f).writerow(["id", "timestamp", "mode", "wrist_file", "top_file",
+                                        "j1", "j2", "j3", "j4", "j5", "j6",
+                                        "wrist_sharpness", "top_sharpness", "note"])
+        nums = [int(os.path.splitext(n)[0]) for c in self.CAMS
+                for n in os.listdir(os.path.join(self.dir, c)) if n.endswith(".jpg") and n[:5].isdigit()]
+        self.count = max(nums) if nums else 0
+        self.n = {c: len([n for n in os.listdir(os.path.join(self.dir, c)) if n.endswith(".jpg")])
+                  for c in self.CAMS}
+
+    def save(self, frames, joints=None, note=""):
+        """frames={"wrist": 프레임 또는 None, "top": 프레임 또는 None}. 저장한 파일 경로 dict를 돌려준다."""
+        frames = {c: f for c, f in frames.items() if c in self.CAMS and f is not None}
+        if not frames:
+            return {}
+        self.count += 1
+        name = "%05d.jpg" % self.count
+        paths, sharp = {}, {}
+        for c, f in frames.items():
+            p = os.path.join(self.dir, c, name)
+            cv.imwrite(p, f, [cv.IMWRITE_JPEG_QUALITY, 95])
+            paths[c], sharp[c] = p, sharpness(f)
+            self.n[c] += 1
+        mode = "+".join(c for c in self.CAMS if c in frames)
+        j = list(joints or [None] * 6) + [None] * 6
+        with open(self.meta_path, "a", newline="") as f:
+            csv.writer(f).writerow([self.count, "%.3f" % time.time(), mode,
+                                    name if "wrist" in frames else "", name if "top" in frames else ""] + j[:6] +
+                                   ["%.1f" % sharp["wrist"] if "wrist" in sharp else "",
+                                    "%.1f" % sharp["top"] if "top" in sharp else "", note])
+        return paths
