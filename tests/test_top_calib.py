@@ -82,6 +82,19 @@ def test_drawing_runs():
     assert z.shape == (320, 320, 3)
 
 
+def test_task_points():
+    p = tc.task_points(10)
+    assert p["center"] == (10.0, 0.0) and p["paper_front"] == (33.0, 0.0)
+    assert p["paper_left"] == (10.0, 23.0) and p["paper_right"] == (10.0, -23.0)
+    for k in ("paper_front", "paper_left", "paper_right", "arc_left45", "arc_right45"):
+        x, y = p[k]
+        assert abs(np.hypot(x - 10, y) - 23) < 1e-9
+    c = tc.TopCalib.fit([w2i(*q) for q in WORLD], WORLD, (640, 480))
+    img = np.zeros((480, 640, 3), np.uint8)
+    tc.draw_papers(img, c, p)
+    assert img.any()
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

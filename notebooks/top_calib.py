@@ -186,3 +186,42 @@ def zoom_view(frame, u, v, half=40, scale=4):
     cv.line(z, (c, 0), (c, 2 * c), (0, 0, 255), 1)
     cv.line(z, (0, c), (2 * c, c), (0, 0, 255), 1)
     return z
+
+
+def task_points(base_front, radius=23.0):
+    """과제 배치의 기준점들 (로봇 기준 책상 좌표, cm).
+
+    base_front: J1 축 중심에서 로봇 바닥 앞 가장자리 가운데(= 작업 반원의 중심)까지 거리
+    - center      : 작업 반원의 중심
+    - paper_front : 정면 23cm 색종이
+    - paper_left  : 왼쪽 23cm 색종이 (반원 지름의 왼쪽 끝)
+    - paper_right : 오른쪽 23cm 색종이 (반원 지름의 오른쪽 끝)
+    - arc_left45 / arc_right45 : 반원 위 앞쪽 45° 지점 (보정 점을 늘릴 때)
+    """
+    c, R = float(base_front), float(radius)
+    d = R * math.cos(math.radians(45))
+    return {
+        "center": (c, 0.0),
+        "paper_front": (c + R, 0.0),
+        "paper_left": (c, R),
+        "paper_right": (c, -R),
+        "arc_left45": (c + d, d),
+        "arc_right45": (c + d, -d),
+    }
+
+
+PAPER_KEYS = ("paper_front", "paper_left", "paper_right")
+
+
+def draw_papers(img, calib, points, size_cm=3.0):
+    """색종이 위치(정면·왼쪽·오른쪽)를 화면에 사각형으로 표시한다."""
+    for k in PAPER_KEYS:
+        x, y = points[k]
+        s = size_cm
+        poly = _poly(calib, [(x - s, y - s), (x + s, y - s), (x + s, y + s), (x - s, y + s)])
+        cv.polylines(img, [poly], True, (0, 165, 255), 2)
+        u, v = poly.mean(0)
+        label = k.replace("paper_", "")
+        cv.putText(img, label, (int(u) - 20, int(v) - 12), cv.FONT_HERSHEY_SIMPLEX, 0.5, (0, 0, 0), 3)
+        cv.putText(img, label, (int(u) - 20, int(v) - 12), cv.FONT_HERSHEY_SIMPLEX, 0.5, (0, 165, 255), 1)
+    return img
