@@ -188,7 +188,7 @@ def zoom_view(frame, u, v, half=40, scale=4):
     return z
 
 
-def task_points(base_front, radius=23.0):
+def task_points(base_front=7.0, radius=23.0):
     """과제 배치의 기준점들 (로봇 기준 책상 좌표, cm).
 
     base_front: J1 축 중심에서 로봇 바닥 앞 가장자리 가운데(= 작업 반원의 중심)까지 거리
