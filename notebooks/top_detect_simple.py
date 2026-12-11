@@ -17,7 +17,7 @@ import cv2 as cv
 import numpy as np
 
 # ---------------- 설정 ----------------
-MODEL = "best.onnx"                 # 탑뷰로 학습한 모델
+MODEL = "top_best.onnx"             # 탑뷰로 학습한 모델 (Colab의 best.onnx를 이 이름으로 바꿔 넣기)
 CAMERA = "tcp://127.0.0.1:8554"     # 안 되면 "tcp://172.17.0.1:8554". USB 카메라면 숫자 (예: 8)
 CONF = 0.47                         # 점수 기준 (학습 결과 F1 최대값)
 IOU = 0.5                           # 겹친 상자 정리 기준
