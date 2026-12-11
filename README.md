@@ -52,9 +52,12 @@ docs/        설계 문서
 | `notebooks/dual_camera_view.ipynb` | 손목 카메라 + 탑뷰 카메라를 동시에 켜서 나란히 보기, 두 화면 같은 순간 저장(`captures/`), 카메라 번호를 `cameras.json`에 저장 |
 | `notebooks/dual_camera.py` | 위 노트북이 쓰는 코드: 실제 카메라만 찾기, 카메라별 스레드로 최신 프레임 읽기 |
 | `notebooks/capture_pairs.ipynb` | 학습용 사진 찍기: 손목·탑뷰를 나란히 보며 스페이스바로 촬영 (둘 다 같은 번호로 / 손목만 / 탑뷰만), `dataset/pairs_.../wrist`, `top` 폴더에 저장 |
+| `notebooks/top_view_recognition.ipynb` | 탑뷰 + 학습 모델로 물체 인식: 여러 프레임 투표로 종류 확정, 위치(cm)·거리·각도, 색종이 위 물체 제외, 집을 순서·놓을 색종이, 결과를 `top_observation.json`에 저장 |
+| `notebooks/top_perception.py` | 위 노트북이 쓰는 인식 코드 (`TopPerception.observe()`로 과제 실행 코드에서도 사용) |
 | `notebooks/top_view_calibration.ipynb` | 탑뷰 보정: 책상 위 위치를 아는 점 4개 이상을 찍어 화면(px)→로봇 기준 책상 좌표(cm) 변환을 구하고 `top_calib.json`에 저장, 격자·물체 위치(x, y, r, θ)로 확인 |
 | `notebooks/top_calib.py` | 위 노트북이 쓰는 변환·저장·격자 그리기 코드 |
 | `tests/test_object_tracker.py` | 카메라·로봇 없이 돌리는 시뮬레이션 테스트: 추적 수렴, 색종이·책상 처리, 점수 기반 목표 선택·바꾸기 (`python3 tests/test_object_tracker.py`) |
 | `tests/test_collect_utils.py` | 수집 도구 테스트 (`python3 tests/test_collect_utils.py`) |
 | `tests/test_dual_camera.py` | 카메라 2대 도구 테스트 (`python3 tests/test_dual_camera.py`) |
 | `tests/test_top_calib.py` | 탑뷰 보정 테스트 (`python3 tests/test_top_calib.py`) |
+| `tests/test_top_perception.py` | 탑뷰 인식(투표·순서·색종이 제외) 테스트 (`python3 tests/test_top_perception.py`) |

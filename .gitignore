@@ -11,3 +11,4 @@ __pycache__/
 # 노트북이 만드는 수집 데이터
 notebooks/dataset/
 notebooks/captures/
+notebooks/top_observation.json
