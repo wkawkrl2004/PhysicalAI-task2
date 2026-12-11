@@ -124,6 +124,49 @@ def open_camera(src):
     return cap
 
 
+class LatestFrame:
+    """카메라를 별도 스레드로 계속 읽어서 '가장 최근 프레임'만 들고 있는다.
+
+    인식이 카메라보다 느리면(라즈베리파이) 순서대로 읽을 때 오래된 프레임이 쌓여 화면이 점점 늦어진다.
+    이렇게 하면 인식은 항상 지금 화면으로 한다 (실시간).
+    """
+
+    def __init__(self, cam):
+        self.cam, self.frame, self.n, self.fps = cam, None, 0, 0.0
+        self.ok, self._stop = True, False
+        self._lock = threading.Lock()
+        threading.Thread(target=self._loop, daemon=True).start()
+
+    def _loop(self):
+        t_last = time.time()
+        while not self._stop:
+            ok, f = self.cam.read()
+            if not ok or f is None:
+                self.ok = False
+                time.sleep(0.05)
+                continue
+            now = time.time()
+            with self._lock:
+                self.frame, self.n, self.ok = f, self.n + 1, True
+                self.fps = 0.9 * self.fps + 0.1 / max(now - t_last, 1e-3)
+            t_last = now
+
+    def latest(self, last_n=-1, timeout=1.0):
+        """last_n 이후의 새 프레임을 기다렸다가 (번호, 프레임)을 돌려준다. 없으면 (last_n, None)."""
+        t0 = time.time()
+        while time.time() - t0 < timeout:
+            with self._lock:
+                if self.frame is not None and self.n != last_n:
+                    return self.n, self.frame.copy()
+            time.sleep(0.005)
+        return last_n, None
+
+    def release(self):
+        self._stop = True
+        time.sleep(0.1)
+        self.cam.release()
+
+
 def draw(frame, dets):
     for d in dets:
         x, y, w, h = d["box"]
@@ -141,7 +184,7 @@ def run():
     from IPython.display import display
 
     det = Detector(MODEL)
-    cam = open_camera(CAMERA)
+    cam = LatestFrame(open_camera(CAMERA))            # 항상 가장 최근 화면으로 인식
     img_w = widgets.Image(format="jpg", width=640, height=480)
     info = widgets.Label()
     stop = widgets.Button(description="종료", button_style="danger")
@@ -150,22 +193,23 @@ def run():
     display(widgets.VBox([img_w, info, stop]))
 
     def loop():
-        t_last, fps = time.time(), 0.0
+        t_last, fps, n = time.time(), 0.0, -1
         try:
             while not flag["stop"]:
-                ok, frame = cam.read()
-                if not ok or frame is None:
+                n, frame = cam.latest(n)
+                if frame is None:
                     info.value = "카메라 화면을 읽지 못함 (rpicam-vid가 켜져 있는지 확인)"
-                    time.sleep(0.2)
                     continue
+                t0 = time.time()
                 dets = det.detect(frame)
+                ms = (time.time() - t0) * 1000
                 STATE["dets"] = dets
                 img_w.value = cv.imencode(".jpg", draw(frame, dets))[1].tobytes()
                 now = time.time()
                 fps = 0.9 * fps + 0.1 / max(now - t_last, 1e-3)
                 t_last = now
                 STATE["fps"] = fps
-                info.value = "%.1f FPS | %s" % (fps, ", ".join(
+                info.value = "인식 %.1f FPS (%.0f ms) | 카메라 %.1f FPS | %s" % (fps, ms, cam.fps, ", ".join(
                     "%s %.2f (%d,%d)" % (d["cls"], d["score"], d["center"][0], d["center"][1]) for d in dets) or "물체 없음")
         except Exception as e:
             info.value = "에러로 정지: %r" % (e,)
