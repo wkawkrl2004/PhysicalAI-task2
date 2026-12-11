@@ -57,8 +57,12 @@ docs/        설계 문서
 | `notebooks/top_perception.py` | 위 노트북이 쓰는 인식 코드 (`TopPerception.observe()`로 과제 실행 코드에서도 사용) |
 | `notebooks/top_view_calibration.ipynb` | 탑뷰 보정: 책상 위 위치를 아는 점 4개 이상을 찍어 화면(px)→로봇 기준 책상 좌표(cm) 변환을 구하고 `top_calib.json`에 저장, 격자·물체 위치(x, y, r, θ)로 확인 |
 | `notebooks/top_calib.py` | 위 노트북이 쓰는 변환·저장·격자 그리기 코드 |
+| `notebooks/ik_collect.ipynb` | 학습형 역기구학 ① 시연 데이터 모으기: 탑뷰로 물체 위치 (r, θ) 측정 → 토크 끄고 손으로 집는 자세 맞추기 → 관절값 저장 (`ik_data.csv`) |
+| `notebooks/ik_train.ipynb` | 학습형 역기구학 ② MLP 학습, 보간 방식과 K겹 교차검증 비교, `ik_model.npz`(+ONNX) 저장, 팔로 시험 |
+| `notebooks/learned_ik.py` | numpy MLP(2→64→64→5, tanh, Adam), 보간 기준, `GraspIK.predict(r, θ)` (범위 밖이면 보간으로 대체) |
 | `tests/test_object_tracker.py` | 카메라·로봇 없이 돌리는 시뮬레이션 테스트: 추적 수렴, 색종이·책상 처리, 점수 기반 목표 선택·바꾸기 (`python3 tests/test_object_tracker.py`) |
 | `tests/test_collect_utils.py` | 수집 도구 테스트 (`python3 tests/test_collect_utils.py`) |
 | `tests/test_dual_camera.py` | 카메라 2대 도구 테스트 (`python3 tests/test_dual_camera.py`) |
 | `tests/test_top_calib.py` | 탑뷰 보정 테스트 (`python3 tests/test_top_calib.py`) |
+| `tests/test_learned_ik.py` | 학습형 역기구학 테스트 (기울기 검사, 학습, 저장/불러오기, ONNX) |
 | `tests/test_top_perception.py` | 탑뷰 인식(투표·순서·색종이 제외) 테스트 (`python3 tests/test_top_perception.py`) |
