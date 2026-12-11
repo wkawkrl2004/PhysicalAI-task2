@@ -195,7 +195,7 @@ class TopPerception:
             x, y, w, h = d["box"]
             cv.rectangle(img, (x, y), (x + w, y + h), (170, 170, 170), 1)
         order = {o["id"]: i + 1 for i, o in enumerate(self.pick_order())}
-        colors = {"carton": (255, 120, 0), "vinyl": (255, 0, 255), "yogurt": (0, 220, 220)}
+        colors = {"carton": (255, 120, 0), "vinyl": (255, 0, 255), "yogurt": (0, 220, 220), "yakult": (0, 160, 255), "a4": (255, 255, 255)}
         for o in self.objects():
             x, y, w, h = o["box"]
             col = colors.get(o["cls"], (0, 255, 0)) if o["confirmed"] else (150, 150, 150)
