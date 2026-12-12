@@ -24,7 +24,7 @@ import pixel_train as pt
 
 MODEL_FILE = "pixel_ik_cls.npz"
 CLASS_ALIAS = {"종이": "a4", "a4": "a4", "A4": "a4", "우유곽": "carton", "carton": "carton", "비닐": "vinyl",
-               "vinyl": "vinyl", "요구르트": "yakult", "yakult": "yakult", "요플레": "yogurt", "yogurt": "yogurt"}
+               "vinyl": "vinyl", "요구르트": "yakult", "yakult": "yakult", "요플레": "yogurt", "요거트": "yogurt", "yogurt": "yogurt"}
 OUT_NAMES = ("j1", "j2", "j3", "j4", "j6")
 OUT_COLS = [0, 1, 2, 3, 5]                    # J 배열에서 출력으로 쓰는 열
 

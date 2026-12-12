@@ -7,8 +7,12 @@
 한 점 저장하는 순서
 1. 슬라이더(또는 화면 클릭)로 빨간 십자를 원하는 지점에 맞춘다 (오른쪽 확대 화면 참고)
 2. [토크 끄기] → 팔을 손으로 받친 채 그 지점을 집는 자세로 맞춘다
-3. [저장] → (u, v)와 관절값 6개가 CSV에 한 줄로 저장된다
+3. [저장] → (u, v)와 관절값 6개가 CSV에 한 줄로 저장된다 (note 칸 = 고른 클래스 이름)
 4. [토크 켜기] → 다음 지점으로
+
+클래스(물체 종류): 비닐(vinyl) / 종이(a4) / 우유곽(carton) / 요구르트(yakult) / 요거트(yogurt)
+- 저장할 때 고른 클래스가 note 칸에 영어 이름으로 들어간다 (best.onnx 클래스 이름과 같음 → pixel_train_cls 학습에 바로 사용)
+- 실시간 화면에 저장한 점이 클래스마다 다른 색으로 표시된다 (예전에 '종이' 등 한글로 저장한 점도 같은 클래스로 인식)
 """
 import csv
 import json
@@ -26,6 +30,12 @@ CAMERA = "tcp://127.0.0.1:8554"     # 안 되면 "tcp://172.17.0.1:8554". USB �
 CSV_FILE = "pixel_joints.csv"       # 저장 파일 (있으면 뒤에 이어서 저장)
 CALIB_FILE = "top_calib.json"       # 있으면 책상 좌표도 저장 (없어도 됨)
 UI = {}                             # 화면 위젯·버튼 함수 (다른 셀에서 확인용)
+# 클래스: (화면 이름, 저장 이름, 점 색 BGR)
+CLASSES = [("비닐", "vinyl", (255, 0, 255)), ("종이", "a4", (255, 255, 255)), ("우유곽", "carton", (255, 140, 0)),
+           ("요구르트", "yakult", (0, 140, 255)), ("요거트", "yogurt", (0, 230, 230))]
+CLASS_ALIAS = {"비닐": "vinyl", "종이": "a4", "A4": "a4", "우유곽": "carton", "요구르트": "yakult",
+               "요거트": "yogurt", "요플레": "yogurt"}     # 예전에 한글 메모로 저장한 점도 같은 클래스로
+CLASS_COLOR = {c: col for _, c, col in CLASSES}
 FIELDS = ["time", "u", "v", "j1", "j2", "j3", "j4", "j5", "j6", "x", "y", "r", "theta", "note"]
 
 
@@ -161,6 +171,53 @@ def delete_last(path=CSV_FILE):
     return True
 
 
+def row_class(row):
+    note = (row.get("note") or "").strip()
+    return CLASS_ALIAS.get(note, note)
+
+
+def class_counts(rows):
+    cnt = {c: 0 for _, c, _ in CLASSES}
+    other = 0
+    for r in rows:
+        c = row_class(r)
+        if c in cnt:
+            cnt[c] += 1
+        else:
+            other += 1
+    return cnt, other
+
+
+def draw_points(view, rows, only=None):
+    """저장한 점을 클래스 색으로 (검은 테두리). only를 주면 그 클래스만."""
+    for row in rows:
+        c = row_class(row)
+        if only is not None and c != only:
+            continue
+        try:
+            p = (int(float(row["u"])), int(float(row["v"])))
+        except (ValueError, KeyError, TypeError):
+            continue
+        cv.circle(view, p, 6, (0, 0, 0), -1)
+        cv.circle(view, p, 4, CLASS_COLOR.get(c, (160, 160, 160)), -1)
+    return view
+
+
+def draw_legend(view, counts, current):
+    y = 18
+    for name, c, col in CLASSES:
+        cv.circle(view, (14, y - 5), 6, (0, 0, 0), -1)
+        cv.circle(view, (14, y - 5), 4, col, -1)
+        t = "%s %d" % (c, counts.get(c, 0))
+        thick = 2 if c == current else 1
+        cv.putText(view, t, (26, y), cv.FONT_HERSHEY_SIMPLEX, 0.5, (0, 0, 0), thick + 2)
+        cv.putText(view, t, (26, y), cv.FONT_HERSHEY_SIMPLEX, 0.5, col, thick)
+        if c == current:
+            cv.putText(view, "<", (26 + 9 * len(t) + 4, y), cv.FONT_HERSHEY_SIMPLEX, 0.5, (0, 0, 255), 2)
+        y += 20
+    return view
+
+
 def zoom_view(frame, u, v, half=40, scale=4):
     pad = cv.copyMakeBorder(frame, half, half, half, half, cv.BORDER_CONSTANT, value=(0, 0, 0))
     crop = pad[int(v):int(v) + 2 * half, int(u):int(u) + 2 * half]
@@ -201,13 +258,18 @@ def run():
     b_save = widgets.Button(description='저장', button_style='primary', layout=lay)
     b_undo = widgets.Button(description='마지막 삭제', layout=lay)
     b_exit = widgets.Button(description='종료', button_style='danger', layout=lay)
-    note = widgets.Text(placeholder='메모 (예: 우유곽 중심)', layout=widgets.Layout(width='260px'))
+    cls_w = widgets.ToggleButtons(options=[("%s (%s)" % (n, c), c) for n, c, _ in CLASSES], value="a4",
+                                  description='클래스', style={'button_width': '115px'})
+    only_w = widgets.Checkbox(value=False, description='고른 클래스 점만 보기', indent=False)
     pos_lbl = widgets.Label()
     status = widgets.HTML()
     st = {"exit": False}
 
     def show_status(msg=""):
-        status.value = "저장된 점 <b>%d</b>개 (%s)%s" % (len(load_rows()), CSV_FILE, (" | " + msg) if msg else "")
+        rows = load_rows()
+        cnt, other = class_counts(rows)
+        per = " · ".join("%s %d" % (n, cnt[c]) for n, c, _ in CLASSES) + (" · 기타 %d" % other if other else "")
+        status.value = "저장된 점 <b>%d</b>개 (%s) [%s]%s" % (len(rows), CSV_FILE, per, ("<br>" + msg) if msg else "")
 
     def on_off(_):
         if arm is not None:
@@ -225,13 +287,13 @@ def run():
         if arm is not None and any(x is None for x in j[:5]):
             show_status("<b style='color:red'>관절값을 읽지 못했어요 %s. 다시 [저장]을 눌러 보세요</b>" % j)
             return
-        row = {"time": "%.3f" % time.time(), "u": u, "v": v, "note": note.value}
+        row = {"time": "%.3f" % time.time(), "u": u, "v": v, "note": cls_w.value}
         row.update({"j%d" % (i + 1): j[i] for i in range(6)})
         if H is not None:
             x, y, r, th = pixel_to_world(H, u, v)
             row.update({"x": "%.2f" % x, "y": "%.2f" % y, "r": "%.2f" % r, "theta": "%.2f" % th})
         append_row(row)
-        show_status("저장: (u=%d, v=%d) → 관절 %s" % (u, v, j))
+        show_status("저장: <b>%s</b> (u=%d, v=%d) → 관절 %s" % (cls_w.value, u, v, j))
 
     def on_undo(_):
         show_status("마지막 점 삭제" if delete_last() else "지울 점이 없어요")
@@ -259,11 +321,9 @@ def run():
                     time.sleep(0.05)
                     continue
                 view = frame.copy()
-                for row in load_rows():                  # 저장한 점: 노란 점
-                    try:
-                        cv.circle(view, (int(float(row["u"])), int(float(row["v"]))), 4, (0, 255, 255), -1)
-                    except (ValueError, KeyError):
-                        pass
+                rows = load_rows()                       # 저장한 점: 클래스 색
+                draw_points(view, rows, cls_w.value if only_w.value else None)
+                draw_legend(view, class_counts(rows)[0], cls_w.value)
                 u, v = su.value, sv.value
                 cv.drawMarker(view, (u, v), (0, 0, 255), cv.MARKER_CROSS, 30, 2)
                 img_w.value = cv.imencode('.jpg', view)[1].tobytes()
@@ -278,13 +338,13 @@ def run():
             cam.release()
             status.value += " | 카메라 닫힘"
 
-    UI.update(su=su, sv=sv, status=status, pos=pos_lbl, note=note, save=on_save, undo=on_undo,
+    UI.update(su=su, sv=sv, status=status, pos=pos_lbl, cls=cls_w, only=only_w, img=img_w, save=on_save, undo=on_undo,
               torque_off=on_off, torque_on=on_on, stop=lambda: st.update(exit=True))
     show_status(click_msg)
     display(widgets.VBox([
         widgets.HBox([img_w, widgets.VBox([widgets.Label("십자 주변 확대"), zoom_w])]),
         su, sv, pos_lbl,
-        widgets.HBox([b_off, b_on, b_save, b_undo, note, b_exit]),
+        cls_w, widgets.HBox([b_off, b_on, b_save, b_undo, only_w, b_exit]),
         status,
     ]))
     threading.Thread(target=loop, daemon=True).start()
