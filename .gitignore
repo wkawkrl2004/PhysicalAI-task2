@@ -7,3 +7,11 @@ models/*.onnx
 calib/*.jpg
 .ipynb_checkpoints/
 __pycache__/
+
+# 노트북이 만드는 수집 데이터
+notebooks/dataset/
+notebooks/captures/
+notebooks/top_observation.json
+notebooks/ik_model.npz
+notebooks/ik_model.onnx
+notebooks/pixel_joints.csv
