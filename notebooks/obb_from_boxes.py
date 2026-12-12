@@ -204,6 +204,68 @@ def convert_dataset(src, dst, rotate_classes, names=None, verbose=True):
     return stats, records
 
 
+def _orig_stem(path):
+    """Roboflow 이름 '00012_jpg.rf.abc123.jpg' → '00012'."""
+    import re
+    name = os.path.splitext(os.path.basename(path))[0]
+    m = re.match(r"^(.+?)_(jpg|jpeg|png|bmp)\.rf\.[0-9A-Za-z]+$", name, re.I)
+    return m.group(1) if m else name
+
+
+def regroup_split(dst, val_ratio=0.2, group_size=10, seed=0, verbose=True):
+    """dst의 모든 이미지를 장면 단위로 train/valid 다시 나눈다 (인식 모델 학습 노트북과 같은 방식).
+
+    장면 = 사진 속 클래스 종류 (한 종류면 그 이름, 여러 종류면 mixed), 연속 번호 group_size장 = 한 묶음.
+    같은 장면을 연속 촬영한 비슷한 사진이 학습·검증에 나뉘어 들어가지 않게 묶음 단위로 나눈다."""
+    import random
+    import re
+    from collections import defaultdict
+    names = read_names(dst)
+    items = []
+    for im in glob.glob(os.path.join(dst, "*", "images", "*")):
+        if not im.lower().endswith(IMG_EXT):
+            continue
+        lb = os.path.join(os.path.dirname(os.path.dirname(im)), "labels", os.path.splitext(os.path.basename(im))[0] + ".txt")
+        cls = sorted({names[int(l.split()[0])] for l in open(lb).read().split("\n") if l.split()}) if os.path.exists(lb) else []
+        scene = "empty" if not cls else (cls[0] if len(cls) == 1 else "mixed")
+        m = re.search(r"(\d+)$", _orig_stem(im))
+        items.append(dict(im=im, lb=lb, scene=scene, group=(scene, int(m.group(1)) // group_size if m else _orig_stem(im))))
+    rng = random.Random(seed)
+    by_scene = defaultdict(lambda: defaultdict(int))
+    for it in items:
+        by_scene[it["scene"]][it["group"]] += 1
+    val_groups = set()
+    for scene in sorted(by_scene):
+        groups = by_scene[scene]
+        g = sorted(groups, key=str)
+        rng.shuffle(g)
+        target, taken = val_ratio * sum(groups.values()), 0
+        for k in g:
+            if taken >= target:
+                break
+            if taken + groups[k] <= target * 1.5 or (taken == 0 and scene == "mixed"):
+                val_groups.add(k)
+                taken += groups[k]
+    tmp = dst.rstrip("/") + "_regroup"
+    shutil.rmtree(tmp, ignore_errors=True)
+    count = defaultdict(lambda: defaultdict(int))
+    for it in items:
+        sp = "valid" if it["group"] in val_groups else "train"
+        for sub, src in (("images", it["im"]), ("labels", it["lb"])):
+            os.makedirs(os.path.join(tmp, sp, sub), exist_ok=True)
+            if os.path.exists(src):
+                shutil.move(src, os.path.join(tmp, sp, sub, os.path.basename(src)))
+        count[sp][it["scene"]] += 1
+    shutil.rmtree(dst)
+    shutil.move(tmp, dst)
+    with open(os.path.join(dst, "data.yaml"), "w") as fo:
+        fo.write("path: %s\ntrain: train/images\nval: valid/images\nnames: %s\n" % (os.path.abspath(dst), repr(list(names))))
+    if verbose:
+        for sp in ("train", "valid"):
+            print("  %-5s %4d장  %s" % (sp, sum(count[sp].values()), dict(sorted(count[sp].items()))))
+    return {sp: dict(v) for sp, v in count.items()}
+
+
 def draw_record(rec, size=220):
     """기록 하나를 그림으로 (원래 상자 = 회색, 회전 상자 = 초록(성공)/빨강(대체))."""
     img = cv.imread(rec["image"])
@@ -246,5 +308,5 @@ def angle_diff(a, b):
     return min(d, 180.0 - d)
 
 
-__all__ = ["rotated_from_box", "convert_dataset", "preview_grid", "draw_record", "box_corners",
+__all__ = ["rotated_from_box", "convert_dataset", "regroup_split", "preview_grid", "draw_record", "box_corners",
            "long_axis_deg", "angle_of_corners", "angle_diff", "read_names", "math"]
