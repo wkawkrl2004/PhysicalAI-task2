@@ -1,4 +1,9 @@
-"""학습한 모델(pixel_ik_model.npz)로 탑뷰 픽셀 좌표 (u, v)에 팔을 보낸다. numpy만 필요 (다른 .py 불필요).
+"""학습한 모델(pixel_ik_model.npz)로 탑뷰 픽셀 좌표 (u, v)에 팔을 보낸다. 다른 .py 파일은 필요 없다.
+
+- 실시간 탑뷰 화면에서 클릭(ipyevents) 또는 슬라이더로 지점을 고르면, 모델이 관절값을 예측해 보여 준다
+- [이동]: 위에서 접근 → 그리퍼 연 채 내려가기 (위치 확인용)
+- [집기]: 내려가서 닫기 → 들어 올리기 → 초기 자세 (그리퍼는 닫은 채) → [놓기]로 그리퍼 열기
+필요: numpy, opencv(cv2), ipywidgets, Arm_Lib, 탑뷰 영상 (호스트 rpicam-vid ... tcp://0.0.0.0:8554)
 
 모델 구조 (pixel_train.py로 학습)
 - (u, v) → 극좌표 특징 φ = atan2(u0-u, v0-v) [도], d = |(u, v) - (u0, v0)| [px]
@@ -7,11 +12,19 @@
 """
 import json
 import math
+import socket
+import threading
 import time
 
 import numpy as np
 
+try:
+    import cv2 as cv
+except ImportError:          # 모델 계산만 쓸 때는 opencv 없어도 됨
+    cv = None
+
 MODEL_FILE = "pixel_ik_model.npz"
+UI = {}                                  # 화면 위젯·버튼 함수 (다른 셀에서 확인용)
 JOINT_LIMITS = [(0, 180), (0, 180), (0, 180), (0, 180), (0, 270)]
 
 
@@ -80,8 +93,9 @@ class Arm:
             time.sleep(ms / 1000.0 + 0.2)
         return j
 
-    def goto(self, joints, grasp=False, grip_close=None):
-        """위쪽에서 접근 → 그리퍼 연 채 내려가기 (→ grasp면 닫고 들어 올리기). [(단계, 관절), ...]"""
+    def goto(self, joints, grasp=False, grip_close=None, home=None):
+        """위쪽에서 접근 → 그리퍼 연 채 내려가기 (→ grasp면 닫고 들어 올리기 → home이 있으면 그 자세로,
+        그리퍼는 닫은 채). [(단계, 관절), ...]"""
         steps = []
         up = list(joints)
         up[1] = min(up[1] + self.approach_up, 180)
@@ -94,4 +108,209 @@ class Arm:
             down[5] = joints[5] if grip_close is None else grip_close
             steps.append(("집기", self.write(down, 600)))
             steps.append(("들어 올리기", self.write([down[0]] + self.lift_pose + [down[5]])))
+            if home is not None:
+                steps.append(("초기 자세 (잡은 채)", self.write(list(home[:5]) + [down[5]])))
         return steps
+
+    def grip(self, value, ms=500):
+        """그리퍼만 움직이기 (6번 서보)."""
+        if self.dev is not None:
+            self.dev.Arm_serial_servo_write(6, int(value), int(ms))
+            time.sleep(ms / 1000.0 + 0.1)
+        return int(value)
+
+
+# ---------------------------------------------------------------------------
+# 카메라 (가장 최근 화면만 유지)
+# ---------------------------------------------------------------------------
+class TcpMjpeg:
+    def __init__(self, url):
+        host, port = url[len("tcp://"):].split(":")
+        self.sock = socket.create_connection((host, int(port)), timeout=5)
+        self.buf = b""
+
+    def read(self):
+        try:
+            while True:
+                a = self.buf.find(b"\xff\xd8")
+                b = self.buf.find(b"\xff\xd9", a + 2) if a >= 0 else -1
+                if a >= 0 and b >= 0:
+                    jpg, self.buf = self.buf[a:b + 2], self.buf[b + 2:]
+                    f = cv.imdecode(np.frombuffer(jpg, np.uint8), cv.IMREAD_COLOR)
+                    if f is not None:
+                        return True, f
+                    continue
+                chunk = self.sock.recv(65536)
+                if not chunk:
+                    return False, None
+                self.buf = (self.buf[a:] if a >= 0 else self.buf[-1:]) + chunk
+        except OSError:
+            return False, None
+
+    def release(self):
+        self.sock.close()
+
+
+def open_camera(src):
+    if isinstance(src, str) and src.startswith("tcp://"):
+        return TcpMjpeg(src)
+    cap = cv.VideoCapture(int(src), cv.CAP_V4L2)
+    cap.set(cv.CAP_PROP_FRAME_WIDTH, 640)
+    cap.set(cv.CAP_PROP_FRAME_HEIGHT, 480)
+    return cap
+
+
+class LatestFrame:
+    def __init__(self, cam):
+        self.cam, self.frame, self._stop = cam, None, False
+        self._lock = threading.Lock()
+        threading.Thread(target=self._loop, daemon=True).start()
+
+    def _loop(self):
+        while not self._stop:
+            ok, f = self.cam.read()
+            if ok and f is not None:
+                with self._lock:
+                    self.frame = f
+            else:
+                time.sleep(0.05)
+
+    def read(self):
+        with self._lock:
+            return (self.frame is not None), (None if self.frame is None else self.frame.copy())
+
+    def release(self):
+        self._stop = True
+        time.sleep(0.1)
+        self.cam.release()
+
+
+def draw_reach(view, ik, color=(0, 200, 0)):
+    """모델이 배운 범위 (회전축 거리 d, 각도 φ)를 화면에 초록 테두리로 그린다."""
+    (d0, d1), (p0, p1) = ik.d_range, ik.phi_range
+    ph = np.radians(np.linspace(p0, p1, 40))
+    outer = [(ik.u0 - d1 * math.sin(a), ik.v0 - d1 * math.cos(a)) for a in ph]
+    inner = [(ik.u0 - d0 * math.sin(a), ik.v0 - d0 * math.cos(a)) for a in ph[::-1]]
+    pts = np.array(outer + inner, np.int32)
+    cv.polylines(view, [pts], True, color, 1)
+    cv.drawMarker(view, (int(ik.u0), int(min(ik.v0, view.shape[0] - 3))), color, cv.MARKER_TRIANGLE_UP, 14, 2)
+
+
+# ---------------------------------------------------------------------------
+# 실시간 화면 + 좌표 지정 + 이동
+# ---------------------------------------------------------------------------
+def run_live(model_file=MODEL_FILE, camera="tcp://127.0.0.1:8554", init_pose=(90, 90, 90, 90, 90, 30),
+             grip_open=30, grip_close=None, move_ms=1500, approach_up=15):
+    import ipywidgets as widgets
+    from IPython.display import display
+
+    ik = PixelIK(model_file)
+    arm = Arm(grip_open, move_ms, approach_up)
+    close_val = ik.j6 if grip_close is None else grip_close
+    print(ik.summary())
+    cam = LatestFrame(open_camera(camera))
+    for _ in range(50):
+        ok, first = cam.read()
+        if ok:
+            break
+        time.sleep(0.1)
+    if not ok:
+        print("탑뷰 화면이 안 들어와요. 호스트의 rpicam-vid가 켜져 있는지, CAMERA 주소가 맞는지 확인하세요.")
+        cam.release()
+        return
+    Hh, Ww = first.shape[:2]
+
+    lay = widgets.Layout(width='130px', height='38px')
+    img_w = widgets.Image(format='jpg', width=Ww, height=Hh)
+    su = widgets.IntSlider(value=int(ik.u0), min=0, max=Ww - 1, description='u (가로)', layout=widgets.Layout(width='640px'))
+    sv = widgets.IntSlider(value=int(max(ik.v0 - sum(ik.d_range) / 2, 0)), min=0, max=Hh - 1, description='v (세로)',
+                           layout=widgets.Layout(width='640px'))
+    b_move = widgets.Button(description='이동 (확인)', button_style='info', layout=lay)
+    b_grasp = widgets.Button(description='집기 → 초기 자세', button_style='warning', layout=widgets.Layout(width='160px', height='38px'))
+    b_release = widgets.Button(description='놓기 (그리퍼 열기)', layout=widgets.Layout(width='150px', height='38px'))
+    b_init = widgets.Button(description='초기 자세', layout=lay)
+    b_exit = widgets.Button(description='종료', button_style='danger', layout=lay)
+    pred_lbl = widgets.HTML()
+    status = widgets.HTML("초록 테두리 안을 고르세요 (모델이 배운 범위)")
+    st = {"exit": False, "busy": False, "last": None}
+
+    def predict_now():
+        u, v = su.value, sv.value
+        j, phi, d = ik.predict(u, v)
+        return u, v, j, phi, d, ik.in_range(u, v)
+
+    def in_background(name, fn):
+        if st["busy"]:
+            status.value = "<b>아직 움직이는 중이에요</b>"
+            return
+        st["busy"] = True
+        status.value = name + " 중..."
+
+        def work():
+            try:
+                status.value = fn()
+            except Exception as e:                       # 화면 스레드는 살려 둔다
+                status.value = "<b style='color:red'>오류: %s</b>" % e
+            finally:
+                st["busy"] = False
+        threading.Thread(target=work, daemon=True).start()
+
+    def do_move(grasp):
+        u, v, j, phi, d, ok = predict_now()
+        if not ok:
+            status.value = "<b style='color:red'>(%d, %d)는 배운 범위 밖이라 움직이지 않아요</b>" % (u, v)
+            return
+        st["last"] = (u, v)
+
+        def fn():
+            steps = arm.goto(j, grasp=grasp, grip_close=close_val, home=init_pose if grasp else None)
+            return "(%d, %d) %s 완료<br>%s" % (u, v, "집기" if grasp else "이동",
+                                              "<br>".join("%s: %s" % s for s in steps))
+        in_background("집기" if grasp else "이동", fn)
+
+    b_move.on_click(lambda _: do_move(False))
+    b_grasp.on_click(lambda _: do_move(True))
+    b_release.on_click(lambda _: in_background("놓기", lambda: "그리퍼 열기: %d" % arm.grip(grip_open)))
+    b_init.on_click(lambda _: in_background("초기 자세", lambda: "초기 자세: %s" % arm.write(init_pose)))
+    b_exit.on_click(lambda _: st.update(exit=True))
+
+    try:                                                 # ipyevents가 있으면 화면 클릭으로 지점 선택
+        from ipyevents import Event
+        ev = Event(source=img_w, watched_events=['click'])
+
+        def on_click(e):
+            su.value = int(np.clip(e["relativeX"] * Ww / max(e.get("boundingRectWidth", Ww), 1), 0, Ww - 1))
+            sv.value = int(np.clip(e["relativeY"] * Hh / max(e.get("boundingRectHeight", Hh), 1), 0, Hh - 1))
+        ev.on_dom_event(on_click)
+        status.value = "화면을 클릭하거나 슬라이더로 지점을 고르세요 (초록 테두리 안)"
+    except ImportError:
+        status.value = "슬라이더로 지점을 고르세요 (화면 클릭으로 고르려면: pip install ipyevents)"
+
+    def loop():
+        try:
+            while not st["exit"]:
+                ok, frame = cam.read()
+                if not ok:
+                    time.sleep(0.05)
+                    continue
+                view = frame.copy()
+                draw_reach(view, ik)
+                u, v, j, phi, d, inr = predict_now()
+                if st["last"] is not None:
+                    cv.circle(view, st["last"], 6, (255, 0, 255), 2)        # 마지막으로 보낸 지점
+                cv.drawMarker(view, (u, v), (0, 0, 255) if inr else (0, 140, 255), cv.MARKER_CROSS, 30, 2)
+                img_w.value = cv.imencode('.jpg', view)[1].tobytes()
+                pred_lbl.value = ("지점 <b>(u=%d, v=%d)</b> | φ=%.0f°, d=%.0f px → 예측 관절 <b>%s</b>%s" % (
+                    u, v, phi, d, [int(round(x)) for x in j],
+                    "" if inr else " <b style='color:red'>(범위 밖)</b>"))
+                time.sleep(1 / 15)
+        finally:
+            cam.release()
+            status.value += " | 카메라 닫힘"
+
+    UI.update(su=su, sv=sv, status=status, pred=pred_lbl, img=img_w, move=lambda: do_move(False), grasp=lambda: do_move(True),
+              release=lambda: b_release.click(), init=lambda: b_init.click(), stop=lambda: st.update(exit=True),
+              busy=lambda: st["busy"], arm=arm, ik=ik)
+    display(widgets.VBox([img_w, su, sv, pred_lbl,
+                          widgets.HBox([b_move, b_grasp, b_release, b_init, b_exit]), status]))
+    threading.Thread(target=loop, daemon=True).start()
