@@ -51,7 +51,8 @@ def rotated_from_box(img, box, margin=0.15, iters=3, min_fill=0.2, max_fill=1.05
     cx0, cy0 = int(max(0, x0 - mx)), int(max(0, y0 - my))
     cx1, cy1 = int(min(W, x1 + mx)), int(min(H, y1 + my))
     crop = img[cy0:cy1, cx0:cx1]
-    rect = (int(x0 - cx0), int(y0 - cy0), max(2, int(bw)), max(2, int(bh)))
+    g = max(3.0, 0.06 * min(bw, bh))                     # 라벨이 물체에 딱 맞아도 배경이 조금 들어가게 넓힘
+    rect = (int(x0 - cx0 - g), int(y0 - cy0 - g), max(2, int(bw + 2 * g)), max(2, int(bh + 2 * g)))
     rect = (max(1, rect[0]), max(1, rect[1]), min(rect[2], crop.shape[1] - rect[0] - 1),
             min(rect[3], crop.shape[0] - rect[1] - 1))
     mask = np.zeros(crop.shape[:2], np.uint8)
