@@ -102,6 +102,16 @@ class PixelIK:
         self.j1_source = self.meta["j1_source"]
         self.j5, self.j6 = float(self.meta["j5"]), float(self.meta["j6"])
         self.d_range, self.phi_range = self.meta["d_range"], self.meta["phi_range"]
+        self.classes = list(self.meta.get("classes", []))     # 클래스 입력 모델이면 클래스 목록
+        self.counts = self.meta.get("counts", {})
+        self.base_class = self.meta.get("base_class")
+        self.out_names = self.meta.get("outputs", ["j1", "j2", "j3", "j4"])
+
+    def resolve(self, cls):
+        """시연에 있던 클래스면 그대로, 아니면 기본 클래스. → (쓸 클래스, 시연에 있었는지)"""
+        if not self.classes:
+            return None, True
+        return (cls, True) if cls in self.classes else (self.base_class, False)
 
     def polar(self, u, v):
         phi = math.degrees(math.atan2(self.u0 - u, self.v0 - v))
@@ -112,10 +122,14 @@ class PixelIK:
         return (self.d_range[0] - margin_px <= d <= self.d_range[1] + margin_px and
                 self.phi_range[0] - margin_deg <= phi <= self.phi_range[1] + margin_deg)
 
-    def predict(self, u, v):
-        """→ ([J1..J6], φ, d). J6는 그리퍼 닫힘 값."""
+    def predict(self, u, v, cls=None):
+        """→ ([J1..J6], φ, d). J6는 그리퍼 닫힘 값. 클래스 입력 모델이면 cls(인식된 클래스 이름)를 준다."""
         phi, d = self.polar(u, v)
-        h = (np.array([phi, d]) - self.x_mean) / self.x_std
+        x = [phi, d]
+        if self.classes:
+            c, _ = self.resolve(cls)
+            x += [1.0 if k == c else 0.0 for k in self.classes]
+        h = (np.array(x) - self.x_mean) / self.x_std
         for i, (W, b) in enumerate(self.layers):
             h = h @ W + b
             if i < len(self.layers) - 1:
@@ -123,13 +137,18 @@ class PixelIK:
         y = h * self.y_std + self.y_mean
         if self.j1_source == "formula":
             y[0] = self.a * phi + self.b
-        j = [float(np.clip(x, *lim)) for x, lim in zip(list(y) + [self.j5], JOINT_LIMITS)]
-        return j + [self.j6], phi, d
+        j = [float(np.clip(x, *lim)) for x, lim in zip(list(y[:4]) + [self.j5], JOINT_LIMITS)]
+        j6 = float(np.clip(y[4], 0, 180)) if "j6" in self.out_names else self.j6
+        return j + [j6], phi, d
 
     def summary(self):
-        return ("모델: MLP %s | 회전축 화면 위치 (%.0f, %.0f) | J1: %s | 갈 수 있는 거리 d %.0f~%.0f px, 각도 %.0f~%.0f°"
-                % (list(self.meta["hparams"]["hidden"]), self.u0, self.v0,
-                   "방향 각도 식" if self.j1_source == "formula" else "MLP", *self.d_range, *self.phi_range))
+        s = ("모델: MLP %s | 회전축 화면 위치 (%.0f, %.0f) | J1: %s | 갈 수 있는 거리 d %.0f~%.0f px, 각도 %.0f~%.0f°"
+             % (list(self.meta["hparams"]["hidden"]), self.u0, self.v0,
+                "방향 각도 식" if self.j1_source == "formula" else "MLP", *self.d_range, *self.phi_range))
+        if self.classes:
+            s += "\n클래스 입력 모델: %s (시연 없는 클래스는 %s로 계산)" % (
+                ", ".join("%s(시연 %d)" % (c, self.counts.get(c, 0)) for c in self.classes), self.base_class)
+        return s
 
 
 class Arm:
@@ -169,7 +188,8 @@ class Arm:
         if grasp:
             down[5] = joints[5] if grip_close is None else grip_close
             steps.append(("집기", self.write(down, 600)))
-            steps.append(("들어 올리기", self.write([down[0]] + self.lift_pose + [down[5]])))
+            lift = list(up[:5]) + [down[5]]                  # 접근 높이까지만 (똑바로 세우면 탑뷰 카메라에 부딪힘)
+            steps.append(("살짝 들어 올리기", self.write(lift, self.move_ms // 2 + 300)))
             if home is not None:
                 steps.append(("초기 자세 (잡은 채)", self.write(list(home[:5]) + [down[5]])))
         return steps
@@ -336,11 +356,12 @@ class Picker:
         steps.append(("내려가기", a.write(down, a.move_ms // 2 + 300)))
         if not grasp:
             return steps
-        down[5] = self.grip_close
+        g = joints[5] if self.grip_close is None else self.grip_close   # None이면 모델 예측 (클래스별 쥐는 세기)
+        down[5] = g
         steps.append(("집기", a.write(down, 600)))
-        lift = list(up[:5]) + [self.grip_close]
+        lift = list(up[:5]) + [g]
         steps.append(("살짝 들어 올리기", a.write(lift, a.move_ms // 2 + 300)))
-        steps += self.go_init(self.grip_close if self.hold else None)
+        steps += self.go_init(g if self.hold else None)
         return steps
 
 
@@ -395,7 +416,7 @@ def run_pick(detector_file="best.onnx", model_file="pixel_ik_model.npz", camera=
     ik = PixelIK(model_file)
     print(ik.summary())
     arm = Arm(grip_open, move_ms, approach_up)
-    picker = Picker(arm, init_pose, via_pose, ik.j6 if grip_close is None else grip_close, hold_after_grasp)
+    picker = Picker(arm, init_pose, via_pose, grip_close, hold_after_grasp)
     raw = connect_camera(camera)
     if raw is None:
         return
@@ -432,6 +453,13 @@ def run_pick(detector_file="best.onnx", model_file="pixel_ik_model.npz", camera=
                 st["busy"] = False
         threading.Thread(target=work, daemon=True).start()
 
+    def cls_note(c):
+        """클래스 입력 모델일 때, 시연에 없던 클래스면 대신 쓴 클래스를 알려 준다."""
+        if not ik.classes:
+            return ""
+        used, known = ik.resolve(c)
+        return "" if known else " <span style='color:orange'>(%s 시연 없음 → %s 자세로 계산)</span>" % (c, used)
+
     def do_pick(grasp):
         tgt = st["target"]
         if tgt is None:
@@ -441,9 +469,9 @@ def run_pick(detector_file="best.onnx", model_file="pixel_ik_model.npz", camera=
         if not ik.in_range(u, v):
             status.value = "<b style='color:red'>(%d, %d)는 배운 범위 밖이에요</b>" % (u, v)
             return
-        j, phi, d = ik.predict(u, v)
-        head = "%s (점수 %.2f) 중심 (u=%.0f, v=%.0f, 최근 %d프레임 중앙값) → 관절 %s" % (
-            tgt["cls"], tgt["score"], u, v, n, [int(round(x)) for x in j])
+        j, phi, d = ik.predict(u, v, tgt["cls"])
+        head = "%s (점수 %.2f) 중심 (u=%.0f, v=%.0f, 최근 %d프레임 중앙값) → 관절 %s%s" % (
+            tgt["cls"], tgt["score"], u, v, n, [int(round(x)) for x in j], cls_note(tgt["cls"]))
         in_background("집기" if grasp else "이동", lambda: head + "<br>" + "<br>".join(
             "%s: %s" % s for s in picker.pick(j, grasp)) + ("<br>잡은 채로 초기 자세. [놓기]로 그리퍼를 여세요"
                                                            if grasp and hold_after_grasp else ""))
@@ -509,10 +537,10 @@ def run_pick(detector_file="best.onnx", model_file="pixel_ik_model.npz", camera=
                 elif t is None:
                     info.value = "인식 %d개 | 집을 물체 없음 (범위 안에 없음) | %.1f FPS" % (len(st["dets"]), st["fps"])
                 else:
-                    j, phi, d = ik.predict(*t["center"])
-                    info.value = ("인식 %d개 | 선택: <b>%s</b> %.2f, 중심 (%.0f, %.0f) → 예측 관절 <b>%s</b> | %.1f FPS" % (
+                    j, phi, d = ik.predict(*t["center"], t["cls"])
+                    info.value = ("인식 %d개 | 선택: <b>%s</b> %.2f, 중심 (%.0f, %.0f) → 예측 관절 <b>%s</b>%s | %.1f FPS" % (
                         len(st["dets"]), t["cls"], t["score"], t["center"][0], t["center"][1],
-                        [int(round(x)) for x in j], st["fps"]))
+                        [int(round(x)) for x in j], cls_note(t["cls"]), st["fps"]))
         finally:
             cam.release()
             status.value += " | 카메라 닫힘"

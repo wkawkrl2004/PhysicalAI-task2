@@ -71,8 +71,10 @@ def delete_last(path=DATA_FILE):
 
 
 def features(X):
-    """(r, θ) → 신경망 입력. θ는 sin/cos 대신 그대로 쓰되, 아래 정규화로 범위를 맞춘다."""
-    return np.asarray(X, float).reshape(-1, 2)
+    """(r, θ) → 신경망 입력 [N, 입력 수]. θ는 sin/cos 대신 그대로 쓰되, 아래 정규화로 범위를 맞춘다.
+    입력이 2개보다 많아도 된다 (예: pixel_train의 φ, d + 클래스 원-핫)."""
+    X = np.asarray(X, float)
+    return X.reshape(1, -1) if X.ndim == 1 else X
 
 
 # ---------------------------------------------------------------------------
@@ -252,7 +254,7 @@ class MLPIK:
         nodes.append(helper.make_node("Add", ["ys", const("y_mean", self.y_mean)], ["joints"]))
         graph = helper.make_graph(
             nodes, "learned_ik",
-            [helper.make_tensor_value_info("rtheta", TensorProto.FLOAT, [None, 2])],
+            [helper.make_tensor_value_info("rtheta", TensorProto.FLOAT, [None, len(self.x_mean)])],
             [helper.make_tensor_value_info("joints", TensorProto.FLOAT, [None, len(JOINTS)])], inits)
         model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 13)])
         model.ir_version = 8
