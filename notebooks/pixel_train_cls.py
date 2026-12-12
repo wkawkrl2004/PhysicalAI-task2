@@ -266,8 +266,8 @@ def train_and_save(csv_path=pr.CSV_FILE, model_file=MODEL_FILE, mlp_kw=None, bas
                    alias=None, report_file="train_report.txt", min_demos=5, verbose=True):
     """돌려주는 값: (모델, 보고서 글). 보고서 글은 report_file에도 저장한다.
     시연이 min_demos개 미만인 클래스는 학습에서 빼고 (실행 때 base_class 자세로 계산) 알려 준다."""
-    mlp_kw = dict(hidden=(32, 32), lr=3e-3, weight_decay=1e-2, epochs=4000, patience=400, val_frac=0.15,
-                  seed=0, **(mlp_kw or {}))
+    mlp_kw = {**dict(hidden=(32, 32), lr=3e-3, weight_decay=1e-2, epochs=4000, patience=400, val_frac=0.15,
+                     seed=0), **(mlp_kw or {})}                # 적은 값만 기본값을 덮어씀
     U, J, C = load_classes(csv_path, alias)
     if len(U) < 10:
         raise ValueError("시연이 %d개뿐이에요. 최소 10개 이상 모아 주세요 (%s)" % (len(U), csv_path))
