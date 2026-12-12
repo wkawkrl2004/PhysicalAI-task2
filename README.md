@@ -58,6 +58,7 @@ docs/        설계 문서
 | `notebooks/top_view_calibration.ipynb` | 탑뷰 보정: 책상 위 위치를 아는 점 4개 이상을 찍어 화면(px)→로봇 기준 책상 좌표(cm) 변환을 구하고 `top_calib.json`에 저장, 격자·물체 위치(x, y, r, θ)로 확인 |
 | `notebooks/top_calib.py` | 위 노트북이 쓰는 변환·저장·격자 그리기 코드 |
 | `notebooks/pixel_joint_collect.ipynb`, `pixel_joint_collect.py` | 탑뷰 화면에서 고른 지점의 픽셀 좌표 (u, v)와 로봇 관절값 J1~J6을 `pixel_joints.csv`에 저장 (보정 파일이 있으면 x, y, r, θ도). 단독 실행 |
+| `notebooks/pixel_move.ipynb`, `pixel_reach.py` | `pixel_joints.csv` 시연으로 탑뷰 픽셀 (u, v) → 관절값: J1은 회전축 기준 방향각 식, J2~J4는 회전축 거리 d 기준 가장 가까운 시연(이웃 보간). 접근·내려가기·집기·들어 올리기 |
 | `notebooks/ik_collect.ipynb` | 학습형 역기구학 ① 시연 데이터 모으기: 탑뷰로 물체 위치 (r, θ) 측정 → 토크 끄고 손으로 집는 자세 맞추기 → 관절값 저장 (`ik_data.csv`) |
 | `notebooks/ik_train.ipynb` | 학습형 역기구학 ② MLP 학습, 보간 방식과 K겹 교차검증 비교, `ik_model.npz`(+ONNX) 저장, 팔로 시험 |
 | `notebooks/learned_ik.py` | numpy MLP(2→64→64→5, tanh, Adam), 보간 기준, `GraspIK.predict(r, θ)` (범위 밖이면 보간으로 대체) |
