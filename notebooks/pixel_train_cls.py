@@ -33,8 +33,17 @@ def load_classes(path=pr.CSV_FILE, alias=None, keep=None):
     alias: 메모 → 클래스 이름 (없는 메모는 그대로 클래스 이름으로). keep: 이 클래스들만."""
     alias = CLASS_ALIAS if alias is None else alias
     U, J, C = [], [], []
-    with open(path) as f:
-        for r in csv.DictReader(f):
+    for enc in ("utf-8-sig", "cp949"):                    # 엑셀에서 저장한 CSV(BOM, cp949)도 읽기
+        try:
+            with open(path, encoding=enc) as f:
+                rows = list(csv.DictReader(f))
+            break
+        except UnicodeDecodeError:
+            continue
+    else:
+        raise ValueError("CSV 인코딩을 읽을 수 없어요: %s" % path)
+    if True:
+        for r in rows:
             note = (r.get("note") or "").strip()
             if not note:
                 continue
