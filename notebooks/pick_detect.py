@@ -3,8 +3,8 @@
 다른 .py 파일은 필요 없다. 같은 폴더에 best.onnx, pixel_ik_model.npz만 있으면 된다.
 - 인식: YOLO(best.onnx) → 상자 중심 (u, v). 최근 몇 프레임의 중심 중앙값을 써서 흔들림을 줄인다
 - 관절: (u, v) → 극좌표 (φ, d) → MLP (pixel_train.py로 학습) → J1~J4, J5·J6는 시연 중앙값
-- 동작: 초기 자세 → 경유 자세 → 위에서 접근 → 내려가기 → 집기 → 들어 올리기 → 경유 자세 → 초기 자세
-  (경유 자세를 거쳐 접힌 초기 자세와 오가므로 팔이 탑뷰 화면을 가로지르지 않는다)
+- 동작: 초기 자세 → 위에서 접근 → 내려가기 → 집기 → 살짝 들어 올리기 → 바로 초기 자세 (잡은 채)
+  (팔을 똑바로 세우는 자세는 탑뷰 카메라에 부딪히므로 거치지 않는다)
 - 팔이 움직이는 동안은 인식을 멈춘다 (팔이 화면에 들어와 오인식하지 않게)
 필요: numpy, opencv(cv2), ipywidgets, (onnxruntime 있으면 더 빠름), Arm_Lib, 탑뷰 영상 (rpicam-vid tcp)
 """
@@ -305,25 +305,28 @@ def draw_reach(view, ik, color=(0, 200, 0)):
 # 집기 동작
 # ---------------------------------------------------------------------------
 class Picker:
-    """초기 자세 ↔ 물체 위치를 항상 경유 자세(VIA)를 거쳐 오간다 (탑뷰 화면을 가로지르지 않게)."""
+    """초기 자세 ↔ 물체 위치를 오간다. (90,90,90,90,90) 같은 똑바로 선 자세는 탑뷰 카메라에 부딪히므로 거치지 않는다.
+
+    가는 길: 초기 자세 → (via_pose가 있으면 경유) → 위에서 접근 → 내려가기
+    오는 길: 집기 → 살짝 들어 올리기 (접근 높이) → 바로 초기 자세
+    """
 
     def __init__(self, arm, init_pose, via_pose, grip_close, hold_after_grasp=True):
-        self.arm, self.init, self.via = arm, list(init_pose), list(via_pose)
+        self.arm, self.init = arm, list(init_pose)
+        self.via = list(via_pose) if via_pose else None
         self.grip_close, self.hold = grip_close, hold_after_grasp
         self.at_init = False
 
     def go_init(self, grip=None):
         g = self.init[5] if grip is None else grip
-        steps = [("경유 자세", self.arm.write(self.via[:5] + [g])),
-                 ("초기 자세", self.arm.write(self.init[:5] + [g]))]
+        steps = [("초기 자세", self.arm.write(self.init[:5] + [g]))]
         self.at_init = True
         return steps
 
     def pick(self, joints, grasp=True):
-        """경유 → 위에서 접근 → 내려가기 (→ 집기 → 들어 올리기 → 경유 → 초기 자세)."""
         a = self.arm
         steps = []
-        if self.at_init:                                          # 접힌 초기 자세에서 바로 뻗지 않게
+        if self.at_init and self.via is not None:
             steps.append(("경유 자세", a.write(self.via[:5] + [a.grip_open])))
         self.at_init = False
         up = list(joints[:5]) + [a.grip_open]
@@ -335,7 +338,8 @@ class Picker:
             return steps
         down[5] = self.grip_close
         steps.append(("집기", a.write(down, 600)))
-        steps.append(("들어 올리기", a.write([down[0]] + a.lift_pose + [self.grip_close])))
+        lift = list(up[:5]) + [self.grip_close]
+        steps.append(("살짝 들어 올리기", a.write(lift, a.move_ms // 2 + 300)))
         steps += self.go_init(self.grip_close if self.hold else None)
         return steps
 
@@ -381,7 +385,7 @@ def draw_dets(frame, dets, ik, target=None):
 # 실행 (Jupyter 화면)
 # ---------------------------------------------------------------------------
 def run_pick(detector_file="best.onnx", model_file="pixel_ik_model.npz", camera="tcp://127.0.0.1:8554",
-             init_pose=(90, 150, 0, 0, 90, 30), via_pose=(90, 90, 90, 90, 90, 90), grip_open=30, grip_close=None,
+             init_pose=(90, 150, 0, 0, 90, 30), via_pose=None, grip_open=30, grip_close=None,
              move_ms=1500, approach_up=15, conf=0.47, hold_after_grasp=True, init_at_start=True, n_vote=5):
     import collections
     import ipywidgets as widgets

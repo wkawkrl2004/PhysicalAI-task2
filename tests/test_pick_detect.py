@@ -23,18 +23,21 @@ class FakeArm:
         return j
 
 
-def test_picker_goes_via_pose_both_ways():
+def test_picker_returns_directly_to_init_holding():
     arm = FakeArm()
-    p = pk.Picker(arm, [90, 150, 0, 0, 90, 30], [90, 90, 90, 90, 90, 90], grip_close=158)
-    p.go_init()
-    assert arm.log[-2] == [90, 90, 90, 90, 90, 30] and arm.log[-1] == [90, 150, 0, 0, 90, 30]
+    p = pk.Picker(arm, [90, 150, 0, 0, 90, 30], None, grip_close=158)
+    assert p.go_init()[-1][1] == [90, 150, 0, 0, 90, 30]
     steps = p.pick([60, 50, 30, 40, 90, 158], grasp=True)
-    names = [s[0] for s in steps]
-    assert names == ["경유 자세", "접근 (위쪽)", "내려가기", "집기", "들어 올리기", "경유 자세", "초기 자세"]
-    assert steps[-2][1] == [90, 90, 90, 90, 90, 158]          # 잡은 채로 경유
-    assert steps[-1][1] == [90, 150, 0, 0, 90, 158]           # 잡은 채로 초기 자세
-    p2 = pk.Picker(FakeArm(), [90, 150, 0, 0, 90, 30], [90, 90, 90, 90, 90, 90], 158, hold_after_grasp=False)
-    assert p2.pick([60, 50, 30, 40, 90, 158])[-1][1] == [90, 150, 0, 0, 90, 30]
+    assert [s[0] for s in steps] == ["접근 (위쪽)", "내려가기", "집기", "살짝 들어 올리기", "초기 자세"]
+    assert steps[3][1] == [60, 65, 30, 40, 90, 158]          # 접근 높이까지만, 잡은 채
+    assert steps[-1][1] == [90, 150, 0, 0, 90, 158]           # 경유 없이 바로, 잡은 채
+    assert all(s[1][1:5] != [90, 90, 90, 90] for s in steps)  # 똑바로 선 자세 없음
+    p.go_init()
+    p2 = pk.Picker(FakeArm(), [90, 150, 0, 0, 90, 30], [90, 120, 30, 30, 90, 30], 158)
+    p2.go_init()
+    assert p2.pick([60, 50, 30, 40, 90, 158], grasp=False)[0][0] == "경유 자세"
+    p3 = pk.Picker(FakeArm(), [90, 150, 0, 0, 90, 30], None, 158, hold_after_grasp=False)
+    assert p3.pick([60, 50, 30, 40, 90, 158])[-1][1] == [90, 150, 0, 0, 90, 30]
 
 
 def test_target_choice_and_stable_center(tmp_path):
