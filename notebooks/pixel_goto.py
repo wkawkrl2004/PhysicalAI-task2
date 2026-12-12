@@ -23,13 +23,13 @@ try:
 except ImportError:          # 모델 계산만 쓸 때는 opencv 없어도 됨
     cv = None
 
-MODEL_FILE = "pixel_ik_model.npz"
+IK_MODEL_DEFAULT = "pixel_ik_cls.npz"   # (노트북 설정의 MODEL_FILE을 덮어쓰지 않게 다른 이름)
 UI = {}                                  # 화면 위젯·버튼 함수 (다른 셀에서 확인용)
 JOINT_LIMITS = [(0, 180), (0, 180), (0, 180), (0, 180), (0, 270)]
 
 
 class PixelIK:
-    def __init__(self, path=MODEL_FILE):
+    def __init__(self, path=IK_MODEL_DEFAULT):
         d = np.load(path, allow_pickle=False)
         self.meta = json.loads(str(d["meta"]))
         self.u0, self.v0, self.a, self.b = self.meta["feat"]
@@ -245,7 +245,7 @@ def draw_reach(view, ik, color=(0, 200, 0)):
 # ---------------------------------------------------------------------------
 # 실시간 화면 + 좌표 지정 + 이동
 # ---------------------------------------------------------------------------
-def run_live(model_file=MODEL_FILE, camera="tcp://127.0.0.1:8554", init_pose=(90, 150, 0, 0, 90, 30),
+def run_live(model_file=IK_MODEL_DEFAULT, camera="tcp://127.0.0.1:8554", init_pose=(90, 150, 0, 0, 90, 30),
              grip_open=30, grip_close=None, move_ms=1500, approach_up=15):
     import ipywidgets as widgets
     from IPython.display import display

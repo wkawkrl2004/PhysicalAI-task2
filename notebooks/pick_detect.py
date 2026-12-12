@@ -87,11 +87,11 @@ class Detector:
 # ---------------------------------------------------------------------------
 # 관절 모델 · 팔 · 카메라
 # ---------------------------------------------------------------------------
-MODEL_FILE = "pixel_ik_model.npz"
+IK_MODEL_DEFAULT = "pixel_ik_cls.npz"   # (노트북 설정의 MODEL_FILE을 덮어쓰지 않게 다른 이름)
 
 
 class PixelIK:
-    def __init__(self, path=MODEL_FILE):
+    def __init__(self, path=IK_MODEL_DEFAULT):
         d = np.load(path, allow_pickle=False)
         self.meta = json.loads(str(d["meta"]))
         self.u0, self.v0, self.a, self.b = self.meta["feat"]
@@ -406,7 +406,7 @@ def draw_dets(frame, dets, ik, target=None):
 # ---------------------------------------------------------------------------
 # 실행 (Jupyter 화면)
 # ---------------------------------------------------------------------------
-def run_pick(detector_file="best.onnx", model_file="pixel_ik_model.npz", camera="tcp://127.0.0.1:8554",
+def run_pick(detector_file="best.onnx", model_file="pixel_ik_cls.npz", camera="tcp://127.0.0.1:8554",
              init_pose=(90, 150, 0, 0, 90, 30), via_pose=None, grip_open=30, grip_close=None,
              move_ms=1500, approach_up=15, conf=0.47, hold_after_grasp=True, init_at_start=True, n_vote=5):
     import collections
@@ -416,6 +416,10 @@ def run_pick(detector_file="best.onnx", model_file="pixel_ik_model.npz", camera=
     det = Detector(detector_file, conf)
     ik = PixelIK(model_file)
     print(ik.summary())
+    if ik.classes:                                          # 인식 클래스 중 관절 모델에 시연이 없는 것 알려 주기
+        miss = [n for n in det.names.values() if ik.resolve(n)[1] is False]
+        if miss:
+            print("※ 시연이 없어 %s 자세로 잡는 클래스: %s" % (ik.base_class, ", ".join(miss)))
     arm = Arm(grip_open, move_ms, approach_up)
     picker = Picker(arm, init_pose, via_pose, grip_close, hold_after_grasp)
     raw = connect_camera(camera)
