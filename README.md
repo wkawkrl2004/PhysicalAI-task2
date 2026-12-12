@@ -59,6 +59,7 @@ docs/        설계 문서
 | `notebooks/top_calib.py` | 위 노트북이 쓰는 변환·저장·격자 그리기 코드 |
 | `notebooks/pixel_joint_collect.ipynb`, `pixel_joint_collect.py` | 탑뷰 화면에서 고른 지점의 픽셀 좌표 (u, v)와 로봇 관절값 J1~J6을 `pixel_joints.csv`에 저장 (보정 파일이 있으면 x, y, r, θ도). 단독 실행 |
 | `notebooks/pixel_train.ipynb`, `pixel_train.py` | 픽셀 (u, v) → 극좌표 특징 (φ, d) → MLP로 J1~J4 예측 모델 학습. 선형/2차 회귀·가장 가까운 시연과 K겹 교차검증 비교, `pixel_ik_model.npz` 저장 (`pixel_move`에서 `MODEL_FILE`로 사용) |
+| `notebooks/all_in_one.ipynb` | **한 번에**: 시연 수집(클래스별) → 클래스 입력 모델 학습(교차검증·저장·보고서 글 `train_report.txt`) → YOLO 인식해서 집기. `best.onnx`만 있으면 됨 (.py는 노트북이 만듦) |
 | `notebooks/pixel_train_cls.ipynb`, `pixel_train_cls.py` | 클래스 입력 모델: [φ, d, 클래스 원-핫] → MLP → J1~J4 + 그리퍼 값. CSV 메모 = 클래스 이름. 클래스별 선형/클래스 입력 선형과 층화 K겹 교차검증 비교, `pixel_ik_cls.npz` 저장 (pick_detect가 인식 클래스를 자동 입력) |
 | `notebooks/pick_detect.ipynb`, `pick_detect.py` | 탑뷰 인식(best.onnx) → 상자 중심 픽셀(최근 5프레임 중앙값) → 관절 모델(pixel_ik_model.npz) → 집기. 집은 뒤 살짝 들어 바로 초기 자세 (90,150,0,0,90,30)로 (잡은 채, 똑바로 선 자세는 카메라에 부딪혀 안 거침), 이동 중 인식 정지 |
 | `notebooks/pixel_goto.ipynb`, `pixel_goto.py` | 실시간 탑뷰 화면에서 클릭/슬라이더로 지점 선택 → 학습 모델 `pixel_ik_model.npz`가 관절 예측 → 이동 / 집기 후 초기 자세 복귀 / 놓기. 노트북에 코드가 들어 있어 npz만 있으면 됨 |

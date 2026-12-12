@@ -257,3 +257,62 @@ class ClassPixelIK:
         net.hparams = meta["hparams"]
         return cls(pt.PolarFeatures(*meta["feat"]), net, meta["classes"], meta["counts"], meta["base_class"],
                    meta["j1_source"], meta["j5"], meta["d_range"], meta["phi_range"], meta["cv_mae_deg"])
+
+
+# ---------------------------------------------------------------------------
+# 한 번에: CSV → 교차검증 → 학습 → 저장 → 보고서용 글
+# ---------------------------------------------------------------------------
+def train_and_save(csv_path=pr.CSV_FILE, model_file=MODEL_FILE, mlp_kw=None, base_class="a4", k=5, repeats=2,
+                   alias=None, report_file="train_report.txt", min_demos=5, verbose=True):
+    """돌려주는 값: (모델, 보고서 글). 보고서 글은 report_file에도 저장한다.
+    시연이 min_demos개 미만인 클래스는 학습에서 빼고 (실행 때 base_class 자세로 계산) 알려 준다."""
+    mlp_kw = dict(hidden=(32, 32), lr=3e-3, weight_decay=1e-2, epochs=4000, patience=400, val_frac=0.15,
+                  seed=0, **(mlp_kw or {}))
+    U, J, C = load_classes(csv_path, alias)
+    if len(U) < 10:
+        raise ValueError("시연이 %d개뿐이에요. 최소 10개 이상 모아 주세요 (%s)" % (len(U), csv_path))
+    say = print if verbose else (lambda *a, **kw: None)
+    counts = {c: int((C == c).sum()) for c in sorted(set(C.tolist()))}
+    say("시연 %d개 | %s" % (len(U), ", ".join("%s %d개" % kv for kv in counts.items())))
+    few = [c for c, n in counts.items() if n < min_demos]
+    if few:
+        say("※ 시연이 %d개 미만이라 이번 학습에서 뺀 클래스: %s → 실행 때는 %s 자세로 계산해요. 더 모아 주세요"
+            % (min_demos, ", ".join("%s(%d)" % (c, counts[c]) for c in few), base_class))
+        keep = ~np.isin(C, few)
+        U, J, C = U[keep], J[keep], C[keep]
+        counts = {c: n for c, n in counts.items() if c not in few}
+        if len(U) < 10:
+            raise ValueError("학습에 쓸 시연이 %d개뿐이에요. 더 모아 주세요" % len(U))
+    kk = max(2, min(k, min(counts.values())))
+    say("교차검증 (%d겹 × %d회) 중..." % (kk, repeats))
+    cv = kfold_compare(U, J, C, k=kk, repeats=repeats, mlp_kw=mlp_kw)
+    say("최종 학습 중...")
+    model = ClassPixelIK.train(U, J, C, mlp_kw=mlp_kw, cv=cv, base_class=base_class, verbose=False)
+    model.save(model_file)
+    hp, n = model.net.hparams, model.net
+    lines = [
+        "[데이터] 시연 %d개 (%s)%s" % (len(U), ", ".join("%s %d" % kv for kv in counts.items()),
+                                     " / 시연 부족으로 제외: %s" % ", ".join(few) if few else ""),
+        "[전처리] 회전축 화면 위치 (%.0f, %.0f) 추정 → 방향 각도 φ, 거리 d + 클래스 원-핫 %d개, z-score 정규화"
+        % (model.feat.u0, model.feat.v0, len(model.classes)),
+        "[구조] 입력 %d → %s → 출력 %d (J1~J4, J6), tanh, 파라미터 %d개"
+        % (len(hp["inputs"]), " → ".join(map(str, hp["hidden"])), len(hp["outputs"]), n.n_params()),
+        "[J1] %s, J5 = %.0f (시연 중앙값)" % (
+            "방향 각도 식 J1 = %.3f·φ + %.1f" % (model.feat.a, model.feat.b) if model.j1_source == "formula" else "MLP 출력",
+            model.j5),
+        "[학습] MSE, Adam (lr %g, β %s), L2 %g, 전체 배치, 최대 %d epoch, patience %d → %d epoch에서 멈춤"
+        % (hp["lr"], hp["betas"], hp["weight_decay"], hp["epochs"], hp["patience"], hp["epochs_run"]),
+        "[분할] 학습 %d / 검증 %d" % (hp["n_train"], hp["n_val"]),
+        "",
+        "[교차검증 %d겹 × %d회, 평균 절대오차(도)]" % (kk, repeats),
+        format_table(cv["overall"], "전체"),
+    ]
+    for c, t in cv["per_class"].items():
+        lines += ["", format_table(t, "%s (시연 %d개)" % (c, counts[c]))]
+    text = "\n".join(lines)
+    if report_file:
+        with open(report_file, "w") as f:
+            f.write(text + "\n")
+    say("\n" + text)
+    say("\n저장: %s%s" % (model_file, (", " + report_file) if report_file else ""))
+    return model, text

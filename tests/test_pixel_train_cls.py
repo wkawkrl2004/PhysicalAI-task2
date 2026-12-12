@@ -56,3 +56,18 @@ def test_class_model_learns_difference_and_roundtrip(tmp_path):
     for c in ("a4", "carton", "yogurt"):
         assert np.allclose(ik.predict(u, v, c)[0], m.predict(u, v, c)[0], atol=1e-6)
     assert ik.resolve("yogurt") == ("a4", False)
+
+
+def test_train_and_save_one_shot(tmp_path):
+    p = str(tmp_path / "d.csv")
+    make_csv(p)
+    with open(p, "a", newline="") as f:                       # 시연 2개뿐인 클래스 → 학습에서 제외
+        w = csv.writer(f)
+        for _ in range(2):
+            w.writerow([0, 300, 150, 90, 60, 30, 30, 90, 140, "", "", "", "", "비닐"])
+    m, text = pc.train_and_save(p, str(tmp_path / "m.npz"), dict(epochs=500, patience=100), k=3, repeats=1,
+                                report_file=str(tmp_path / "r.txt"), verbose=False)
+    assert set(m.classes) == {"a4", "carton"}
+    assert "제외: vinyl" in text and "epoch에서 멈춤" in text
+    assert os.path.exists(str(tmp_path / "r.txt"))
+    assert pg.PixelIK(str(tmp_path / "m.npz")).resolve("vinyl") == ("a4", False)
