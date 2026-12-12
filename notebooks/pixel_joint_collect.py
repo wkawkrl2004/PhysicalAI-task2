@@ -257,13 +257,16 @@ def run():
     b_on = widgets.Button(description='토크 켜기', button_style='success', layout=lay)
     b_save = widgets.Button(description='저장', button_style='primary', layout=lay)
     b_undo = widgets.Button(description='마지막 삭제', layout=lay)
+    b_clear = widgets.Button(description='화면 점 초기화', button_style='info', layout=lay,
+                             tooltip='화면에서만 지워요 (CSV 데이터는 그대로)')
+    b_showall = widgets.Button(description='전체 점 보기', layout=lay)
     b_exit = widgets.Button(description='종료', button_style='danger', layout=lay)
     cls_w = widgets.ToggleButtons(options=[("%s (%s)" % (n, c), c) for n, c, _ in CLASSES], value="a4",
                                   description='클래스', style={'button_width': '115px'})
     only_w = widgets.Checkbox(value=False, description='고른 클래스 점만 보기', indent=False)
     pos_lbl = widgets.Label()
     status = widgets.HTML()
-    st = {"exit": False}
+    st = {"exit": False, "hide_before": 0}       # hide_before: 이 줄 수까지는 화면에 안 그림 (데이터는 그대로)
 
     def show_status(msg=""):
         rows = load_rows()
@@ -298,7 +301,16 @@ def run():
     def on_undo(_):
         show_status("마지막 점 삭제" if delete_last() else "지울 점이 없어요")
 
-    for b, f in ((b_off, on_off), (b_on, on_on), (b_save, on_save), (b_undo, on_undo)):
+    def on_clear(_):
+        st["hide_before"] = len(load_rows())
+        show_status("화면의 점을 지웠어요 (CSV에 저장된 %d개는 그대로). 이제부터 저장하는 점만 보여요" % st["hide_before"])
+
+    def on_showall(_):
+        st["hide_before"] = 0
+        show_status("저장된 점을 모두 다시 보여요")
+
+    for b, f in ((b_off, on_off), (b_on, on_on), (b_save, on_save), (b_undo, on_undo), (b_clear, on_clear),
+                 (b_showall, on_showall)):
         b.on_click(f)
     b_exit.on_click(lambda _: st.update(exit=True))
 
@@ -322,7 +334,7 @@ def run():
                     continue
                 view = frame.copy()
                 rows = load_rows()                       # 저장한 점: 클래스 색
-                draw_points(view, rows, cls_w.value if only_w.value else None)
+                draw_points(view, rows[min(st["hide_before"], len(rows)):], cls_w.value if only_w.value else None)
                 draw_legend(view, class_counts(rows)[0], cls_w.value)
                 u, v = su.value, sv.value
                 cv.drawMarker(view, (u, v), (0, 0, 255), cv.MARKER_CROSS, 30, 2)
@@ -338,13 +350,14 @@ def run():
             cam.release()
             status.value += " | 카메라 닫힘"
 
-    UI.update(su=su, sv=sv, status=status, pos=pos_lbl, cls=cls_w, only=only_w, img=img_w, save=on_save, undo=on_undo,
+    UI.update(su=su, sv=sv, status=status, pos=pos_lbl, cls=cls_w, only=only_w, img=img_w, save=on_save, undo=on_undo, clear=on_clear, showall=on_showall,
               torque_off=on_off, torque_on=on_on, stop=lambda: st.update(exit=True))
     show_status(click_msg)
     display(widgets.VBox([
         widgets.HBox([img_w, widgets.VBox([widgets.Label("십자 주변 확대"), zoom_w])]),
         su, sv, pos_lbl,
-        cls_w, widgets.HBox([b_off, b_on, b_save, b_undo, only_w, b_exit]),
+        cls_w, widgets.HBox([b_off, b_on, b_save, b_undo, b_exit]),
+        widgets.HBox([b_clear, b_showall, only_w]),
         status,
     ]))
     threading.Thread(target=loop, daemon=True).start()
