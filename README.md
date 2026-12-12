@@ -59,6 +59,7 @@ docs/        설계 문서
 | `notebooks/top_calib.py` | 위 노트북이 쓰는 변환·저장·격자 그리기 코드 |
 | `notebooks/pixel_joint_collect.ipynb`, `pixel_joint_collect.py` | 탑뷰 화면에서 고른 지점의 픽셀 좌표 (u, v)와 로봇 관절값 J1~J6을 `pixel_joints.csv`에 저장 (보정 파일이 있으면 x, y, r, θ도). 단독 실행 |
 | `notebooks/pixel_train.ipynb`, `pixel_train.py` | 픽셀 (u, v) → 극좌표 특징 (φ, d) → MLP로 J1~J4 예측 모델 학습. 선형/2차 회귀·가장 가까운 시연과 K겹 교차검증 비교, `pixel_ik_model.npz` 저장 (`pixel_move`에서 `MODEL_FILE`로 사용) |
+| `notebooks/pixel_goto.ipynb`, `pixel_goto.py` | 학습 모델 `pixel_ik_model.npz` 하나로 픽셀 좌표 (u, v) 입력 → 팔 이동 (계산만 / 이동 / 집기 시험 / 초기 자세). 노트북에 코드가 들어 있어 npz만 있으면 됨 |
 | `notebooks/pixel_move.ipynb`, `pixel_reach.py` | `pixel_joints.csv` 시연으로 탑뷰 픽셀 (u, v) → 관절값: J1은 회전축 기준 방향각 식, J2~J4는 회전축 거리 d 기준 가장 가까운 시연(이웃 보간). 접근·내려가기·집기·들어 올리기 |
 | `notebooks/ik_collect.ipynb` | 학습형 역기구학 ① 시연 데이터 모으기: 탑뷰로 물체 위치 (r, θ) 측정 → 토크 끄고 손으로 집는 자세 맞추기 → 관절값 저장 (`ik_data.csv`) |
 | `notebooks/ik_train.ipynb` | 학습형 역기구학 ② MLP 학습, 보간 방식과 K겹 교차검증 비교, `ik_model.npz`(+ONNX) 저장, 팔로 시험 |

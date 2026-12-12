@@ -48,3 +48,19 @@ def test_works_with_arm_mover(tmp_path):
     mover = pr.ArmMover(m)
     steps, info = mover.move_to(*U[3], grasp=True)
     assert [s[0] for s in steps] == ["접근 (위쪽)", "내려가기", "집기", "들어 올리기"]
+
+
+def test_pixel_goto_matches_training_model(tmp_path):
+    import pixel_goto as pg
+    U, J = synth()
+    m = pt.PixelIKModel.train(U, J, mlp_kw=dict(epochs=500, patience=200), verbose=False)
+    p = m.save(str(tmp_path / "m.npz"))
+    ik = pg.PixelIK(p)
+    for u, v in U[:5]:
+        a, _ = m.predict(u, v)
+        b, phi, d = ik.predict(u, v)
+        assert np.allclose(a, b, atol=1e-6)
+        assert ik.in_range(u, v)
+    assert not ik.in_range(300, -100)
+    steps = pg.Arm().goto(b, grasp=True)
+    assert len(steps) == 4 and steps[0][1][5] == 30
