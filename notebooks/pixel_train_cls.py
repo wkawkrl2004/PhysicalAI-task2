@@ -2,11 +2,10 @@
 
 입력: 탑뷰 픽셀 (u, v) + 인식된 클래스 (best.onnx 클래스 이름)
   → 특징 [φ, d, 클래스 원-핫]  (φ, d는 pixel_train.PolarFeatures: 회전축 기준 방향 각도·거리)
-  → MLP (tanh) → [J1, J2, J3, J4, J6(그리퍼 닫힘)]
+  → MLP (tanh) → [J1, J2, J3, J4, J5(손목), J6(그리퍼 닫힘)]  = 클래스마다 다른 집기 자세·쥐는 세기
 - 모든 클래스가 은닉층을 같이 쓰므로 '거리 → 팔 뻗는 정도' 같은 공통 규칙은 함께 배우고,
   원-핫 입력으로 물체별 차이(높이에 따른 자세, 쥐는 세기)만 따로 배운다 → 클래스당 시연이 적어도 된다
 - J1은 물체와 상관없는 기하 관계라 방향 각도 식 (교차검증에서 MLP보다 정확하면)
-- J5는 시연 중앙값
 - 시연이 없는 클래스가 들어오면 base_class(기본: 시연이 가장 많은 클래스)로 대신 계산하고 알려 준다
 
 CSV(pixel_joints.csv)의 note 칸에 클래스 이름을 적어 시연한다. 한글 메모는 CLASS_ALIAS로 바꾼다.
@@ -25,8 +24,8 @@ import pixel_train as pt
 MODEL_FILE = "pixel_ik_cls.npz"
 CLASS_ALIAS = {"종이": "a4", "a4": "a4", "A4": "a4", "우유곽": "carton", "carton": "carton", "비닐": "vinyl",
                "vinyl": "vinyl", "요구르트": "yakult", "yakult": "yakult", "요플레": "yogurt", "요거트": "yogurt", "yogurt": "yogurt"}
-OUT_NAMES = ("j1", "j2", "j3", "j4", "j6")
-OUT_COLS = [0, 1, 2, 3, 5]                    # J 배열에서 출력으로 쓰는 열
+OUT_NAMES = ("j1", "j2", "j3", "j4", "j5", "j6")   # 집기 자세 전체 + 그리퍼 → 클래스마다 잡는 동작이 달라짐
+OUT_COLS = [0, 1, 2, 3, 4, 5]                 # J 배열에서 출력으로 쓰는 열
 
 
 def load_classes(path=pr.CSV_FILE, alias=None, keep=None):
@@ -154,12 +153,13 @@ def kfold_compare(U, J, C, k=5, repeats=2, mlp_kw=None, seed=0):
 
 
 def format_table(res_part, title=""):
-    lines = ([title] if title else []) + ["%-14s %6s %6s %6s %6s %6s" % ("모델", "J1", "J2", "J3", "J4", "그리퍼")]
+    head = ["J%d" % (OUT_COLS[i] + 1) if OUT_COLS[i] < 5 else "그리퍼" for i in range(len(OUT_COLS))]
+    lines = ([title] if title else []) + [("%-14s" + " %6s" * len(head)) % ("모델", *head)]
     for n, e in res_part.items():
         if n.startswith("J1 식"):
             lines.append("%-14s %6.1f" % (n, e[0]))
         else:
-            lines.append("%-14s %6.1f %6.1f %6.1f %6.1f %6.1f" % (n, *e))
+            lines.append(("%-14s" + " %6.1f" * len(e)) % (n, *e))
     return "\n".join(lines)
 
 
@@ -219,8 +219,9 @@ class ClassPixelIK:
         c, known = self.resolve(cls)
         phi, d = self.feat([[u, v]])[0]
         y = self.predict_many([[u, v]], [c])[0]
-        j = [float(np.clip(x, *lim)) for x, lim in zip(list(y[:4]) + [self.j5], pr.JOINT_LIMITS)]
-        j.append(float(np.clip(y[4], 0, 180)))
+        val = dict(zip(OUT_NAMES, y))
+        j = [float(np.clip(val.get("j%d" % (i + 1), self.j5), *pr.JOINT_LIMITS[i])) for i in range(5)]
+        j.append(float(np.clip(val.get("j6", 160.0), 0, 180)))
         info = {"d_px": float(d), "phi_deg": float(phi), "in_range": self.in_range(u, v), "cls_used": c,
                 "known": known, "n_demos": self.counts.get(c, 0), "gap_px": 0.0, "blended": False,
                 "nearest_sample_d": float(d)}
@@ -238,7 +239,7 @@ class ClassPixelIK:
         for i, (W, b) in enumerate(n.params):
             arrs["W%d" % i], arrs["b%d" % i] = W, b
         meta = dict(feat=[self.feat.u0, self.feat.v0, self.feat.a, self.feat.b], j1_source=self.j1_source,
-                    j5=self.j5, j6=float(n.y_mean[4]), d_range=list(map(float, self.d_sorted)),
+                    j5=self.j5, j6=float(n.y_mean[OUT_NAMES.index("j6")]), d_range=list(map(float, self.d_sorted)),
                     phi_range=list(map(float, self.phi_range)), classes=self.classes, counts=self.counts,
                     base_class=self.base_class, outputs=list(OUT_NAMES), hparams=n.hparams,
                     cv_mae_deg=self.metrics)
@@ -295,11 +296,11 @@ def train_and_save(csv_path=pr.CSV_FILE, model_file=MODEL_FILE, mlp_kw=None, bas
                                      " / 시연 부족으로 제외: %s" % ", ".join(few) if few else ""),
         "[전처리] 회전축 화면 위치 (%.0f, %.0f) 추정 → 방향 각도 φ, 거리 d + 클래스 원-핫 %d개, z-score 정규화"
         % (model.feat.u0, model.feat.v0, len(model.classes)),
-        "[구조] 입력 %d → %s → 출력 %d (J1~J4, J6), tanh, 파라미터 %d개"
+        "[구조] 입력 %d → %s → 출력 %d (J1~J5 집기 자세, J6 그리퍼), tanh, 파라미터 %d개"
         % (len(hp["inputs"]), " → ".join(map(str, hp["hidden"])), len(hp["outputs"]), n.n_params()),
-        "[J1] %s, J5 = %.0f (시연 중앙값)" % (
-            "방향 각도 식 J1 = %.3f·φ + %.1f" % (model.feat.a, model.feat.b) if model.j1_source == "formula" else "MLP 출력",
-            model.j5),
+        "[J1] %s" % (
+            "방향 각도 식 J1 = %.3f·φ + %.1f (물체와 무관한 기하 관계)" % (model.feat.a, model.feat.b)
+            if model.j1_source == "formula" else "MLP 출력"),
         "[학습] MSE, Adam (lr %g, β %s), L2 %g, 전체 배치, 최대 %d epoch, patience %d → %d epoch에서 멈춤"
         % (hp["lr"], hp["betas"], hp["weight_decay"], hp["epochs"], hp["patience"], hp["epochs_run"]),
         "[분할] 학습 %d / 검증 %d" % (hp["n_train"], hp["n_val"]),

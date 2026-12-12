@@ -75,8 +75,9 @@ class PixelIK:
         y = h * self.y_std + self.y_mean
         if self.j1_source == "formula":
             y[0] = self.a * phi + self.b
-        j = [float(np.clip(x, *lim)) for x, lim in zip(list(y[:4]) + [self.j5], JOINT_LIMITS)]
-        j6 = float(np.clip(y[4], 0, 180)) if "j6" in self.out_names else self.j6
+        val = dict(zip(self.out_names, y))                   # 모델 출력 이름으로 (없는 관절은 저장된 고정값)
+        j = [float(np.clip(val.get("j%d" % (i + 1), self.j5), *JOINT_LIMITS[i])) for i in range(5)]
+        j6 = float(np.clip(val["j6"], 0, 180)) if "j6" in val else self.j6
         return j + [j6], phi, d
 
     def summary(self):
