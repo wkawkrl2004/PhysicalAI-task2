@@ -185,6 +185,31 @@ class LatestFrame:
         self.cam.release()
 
 
+def connect_camera(src, wait_s=10):
+    """카메라 연결. tcp면 127.0.0.1 / 172.17.0.1을 번갈아 wait_s초 동안 다시 시도. 실패하면 안내 출력 후 None."""
+    if not (isinstance(src, str) and src.startswith("tcp://")):
+        return open_camera(src)
+    port = src.rsplit(":", 1)[1]
+    hosts = [src] + [u for u in ("tcp://127.0.0.1:" + port, "tcp://172.17.0.1:" + port) if u != src]
+    t_end, err = time.time() + wait_s, None
+    while time.time() < t_end:
+        for url in hosts:
+            try:
+                cam = TcpMjpeg(url)
+                if url != src:
+                    print("카메라 연결:", url, "(CAMERA를 이 주소로 바꾸면 다음부터 바로 연결돼요)")
+                return cam
+            except OSError as e:
+                err = e
+        time.sleep(1.0)
+    print("탑뷰 카메라(%s)에 연결하지 못했어요: %s" % (src, err))
+    print("  1) 다른 노트북(top_detect_simple, pixel_joint_collect 등)이 카메라를 쓰고 있으면 [종료] 또는 커널 종료"
+          " (rpicam-vid --listen은 한 번에 한 연결만 받아요)")
+    print("  2) 호스트 터미널에서 rpicam-vid 반복 실행 명령이 돌고 있는지 확인 ('no cameras available'이면 케이블 재연결)")
+    print("  3) 그다음 이 셀만 다시 실행")
+    return None
+
+
 def draw_reach(view, ik, color=(0, 200, 0)):
     """모델이 배운 범위 (회전축 거리 d, 각도 φ)를 화면에 초록 테두리로 그린다."""
     (d0, d1), (p0, p1) = ik.d_range, ik.phi_range
@@ -208,7 +233,10 @@ def run_live(model_file=MODEL_FILE, camera="tcp://127.0.0.1:8554", init_pose=(90
     arm = Arm(grip_open, move_ms, approach_up)
     close_val = ik.j6 if grip_close is None else grip_close
     print(ik.summary())
-    cam = LatestFrame(open_camera(camera))
+    raw = connect_camera(camera)
+    if raw is None:
+        return
+    cam = LatestFrame(raw)
     for _ in range(50):
         ok, first = cam.read()
         if ok:
