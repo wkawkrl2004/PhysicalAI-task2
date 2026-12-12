@@ -62,7 +62,7 @@ docs/        설계 문서
 | `notebooks/obb_label_colab.ipynb`, `obb_from_boxes.py` | [Colab] Roboflow 상자 라벨 → 우유곽·요구르트병만 상자 안 GrabCut + minAreaRect로 회전 상자(YOLO OBB) 자동 변환, 샘플·실패 그림 확인, (선택) yolo11n-obb 학습 |
 | `notebooks/all_in_one.ipynb` | **한 번에**: 시연 수집(클래스별) → 클래스 입력 모델 학습(교차검증·저장·보고서 글 `train_report.txt`) → YOLO 인식해서 집기. `best.onnx`만 있으면 됨 (.py는 노트북이 만듦) |
 | `notebooks/pixel_train_cls.ipynb`, `pixel_train_cls.py` | 클래스 입력 모델: [φ, d, 클래스 원-핫] → MLP → J1~J4 + 그리퍼 값. CSV 메모 = 클래스 이름. 클래스별 선형/클래스 입력 선형과 층화 K겹 교차검증 비교, `pixel_ik_cls.npz` 저장 (pick_detect가 인식 클래스를 자동 입력) |
-| `notebooks/pick_detect.ipynb`, `pick_detect.py` | 탑뷰 인식(best.onnx) → 상자 중심 픽셀(최근 5프레임 중앙값) → 관절 모델(pixel_ik_model.npz) → 집기. 집은 뒤 살짝 들어 바로 초기 자세 (90,150,0,0,90,30)로 (잡은 채, 똑바로 선 자세는 카메라에 부딪혀 안 거침), 이동 중 인식 정지 |
+| `notebooks/pick_detect.ipynb`, `pick_detect.py` | 회전 상자 모델(best_obb.onnx, 일반 상자 모델도 자동 구분) → 클래스별 처리 규칙(우유곽·요구르트병 손목 J5 회전, 클래스별 더 닫기, 버릴 위치) → 탑뷰 인식 → 상자 중심 픽셀(최근 5프레임 중앙값) → 관절 모델(pixel_ik_model.npz) → 집기. 집은 뒤 살짝 들어 바로 초기 자세 (90,150,0,0,90,30)로 (잡은 채, 똑바로 선 자세는 카메라에 부딪혀 안 거침), 이동 중 인식 정지 |
 | `notebooks/pixel_goto.ipynb`, `pixel_goto.py` | 실시간 탑뷰 화면에서 클릭/슬라이더로 지점 선택 → 학습 모델 `pixel_ik_model.npz`가 관절 예측 → 이동 / 집기 후 초기 자세 복귀 / 놓기. 노트북에 코드가 들어 있어 npz만 있으면 됨 |
 | `notebooks/pixel_move.ipynb`, `pixel_reach.py` | `pixel_joints.csv` 시연으로 탑뷰 픽셀 (u, v) → 관절값: J1은 회전축 기준 방향각 식, J2~J4는 회전축 거리 d 기준 가장 가까운 시연(이웃 보간). 접근·내려가기·집기·들어 올리기 |
 | `notebooks/ik_collect.ipynb` | 학습형 역기구학 ① 시연 데이터 모으기: 탑뷰로 물체 위치 (r, θ) 측정 → 토크 끄고 손으로 집는 자세 맞추기 → 관절값 저장 (`ik_data.csv`) |

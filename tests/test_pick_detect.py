@@ -54,3 +54,64 @@ def test_target_choice_and_stable_center(tmp_path):
     hist = [[d("carton", 0.6, (100 + k, 100 - k))] for k in (-2, 0, 2, 4, 40)]
     c, n = pk.stable_center(hist, ref)
     assert n == 4 and np.allclose(c, (101, 99))
+
+
+def test_wrist_rule_and_wrap():
+    assert pk.wrap90(100) == -80 and pk.wrap90(-90) == 90 and pk.wrap90(45) == 45
+
+    class IK:
+        u0, v0 = 300.0, 330.0
+    ik = IK()
+    # 정면(위쪽) 물체: 팔 방향 = 90도. 긴 변이 세로(90도)면 손목 그대로
+    assert pk.arm_direction(ik, 300, 150) == 90.0
+    assert pk.wrist_j5(90, 90, 300, 150, ik)[0] == 90
+    j5, d = pk.wrist_j5(90, 60, 300, 150, ik)                # 30도 틀어짐
+    assert d == -30 and j5 == 60
+    assert pk.wrist_j5(90, 60, 300, 150, ik, sign=-1)[0] == 120
+    assert pk.wrist_j5(90, 0, 300, 150, ik, offset=90)[0] == 90   # 기준이 '수직'이면 가로 물체는 그대로
+    assert 0 <= pk.wrist_j5(10, 0, 300, 150, ik)[0] <= 180
+
+
+def test_plan_grasp_by_class(tmp_path):
+    U, J = synth()
+    m = pt.PixelIKModel.train(U, J, mlp_kw=dict(epochs=300, patience=100), verbose=False)
+    ik = pk.PixelIK(m.save(str(tmp_path / "m.npz")))
+    u, v = U[0]
+    base, _, _ = ik.predict(u, v)
+    det = {"cls": "carton", "center": (u, v), "long_axis": (pk.arm_direction(ik, u, v) + 40) % 180, "aspect": 2.0}
+    j, notes = pk.plan_grasp(ik, det, u, v, pk.CLASS_RULES["carton"])
+    assert abs(j[4] - (base[4] + 40)) < 1e-6 or abs(j[4] - (base[4] + 40 - 180)) < 1e-6
+    assert j[5] == min(180, base[5] + 10) and len(notes) == 2
+    j2, _ = pk.plan_grasp(ik, dict(det, aspect=1.05), u, v, pk.CLASS_RULES["carton"])   # 정사각형 → 손목 그대로
+    assert j2[4] == base[4]
+    j3, _ = pk.plan_grasp(ik, dict(det, cls="vinyl"), u, v, pk.CLASS_RULES["vinyl"])   # 비닐은 회전 안 함
+    assert j3[4] == base[4] and j3[5] == min(180, base[5] + 5)
+    dj = pk.drop_joints(ik, (u, v), approach_up=15)
+    assert len(dj) == 5 and dj[1] >= base[1]
+
+
+def test_picker_drop():
+    class A(FakeArm):
+        def grip(self, value, ms=500):
+            self.log.append(("grip", value))
+            return value
+    arm = A()
+    p = pk.Picker(arm, [90, 150, 0, 0, 90, 30], None, None)
+    steps = p.pick([60, 50, 30, 40, 70, 150], grasp=True, drop=[20, 80, 30, 30, 90])
+    names = [s[0] for s in steps]
+    assert names == ["접근 (위쪽)", "내려가기", "집기", "살짝 들어 올리기", "버릴 위치 위로", "놓기", "초기 자세"]
+    assert steps[2][1][4] == 70 and steps[2][1][5] == 150           # 손목·그리퍼 예측값 그대로 사용
+    assert steps[-1][1] == [90, 150, 0, 0, 90, 30]                  # 놓은 뒤 그리퍼 연 채 초기 자세
+
+
+def test_obb_decode_synthetic():
+    det = pk.Detector.__new__(pk.Detector)
+    det.names, det.conf, det.iou = {0: "a4", 1: "carton"}, 0.5, 0.5
+    # 후보 2개 (letterbox 좌표): carton 30도, 점수 0.9 / 겹치는 약한 후보 0.6 → NMS로 하나
+    pred = np.array([[320, 300, 120, 50, 0.1, 0.9, np.radians(30)],
+                     [322, 301, 118, 52, 0.05, 0.6, np.radians(32)]], float)
+    cls, score = pred[:, 4:6].argmax(1), pred[:, 4:6].max(1)
+    dets = det._obb_dets(pred, cls, score, 1.0, 0, 80, 640, 480)
+    assert len(dets) == 1 and dets[0]["cls"] == "carton"
+    assert abs(dets[0]["center"][1] - 220) < 1e-6 and abs(dets[0]["long_axis"] - 30) < 1e-3
+    assert abs(dets[0]["aspect"] - 2.4) < 1e-6 and dets[0]["corners"].shape == (4, 2)

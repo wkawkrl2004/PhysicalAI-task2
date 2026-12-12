@@ -67,11 +67,16 @@ class Detector:
         else:
             self.net.setInput(blob)
             out = self.net.forward()
-        pred = out[0].T                                        # (후보 수, 4 + 클래스 수)
-        cls = pred[:, 4:].argmax(1)
-        score = pred[np.arange(len(pred)), 4 + cls]
+        pred = out[0].T                                        # (후보 수, 4 + 클래스 수 [+ 각도])
+        nc = len(self.names) or pred.shape[1] - 4
+        obb = pred.shape[1] == 4 + nc + 1                      # 회전 상자(OBB) 모델: 마지막 값 = 각도(라디안)
+        sc = pred[:, 4:4 + nc]
+        cls = sc.argmax(1)
+        score = sc[np.arange(len(pred)), cls]
         keep = score >= self.conf
         pred, cls, score = pred[keep], cls[keep], score[keep]
+        if obb:
+            return self._obb_dets(pred, cls, score, r, dx, dy, W, H)
         boxes = []
         for cx, cy, w, h in pred[:, :4]:
             boxes.append([(cx - w / 2 - dx) / r, (cy - h / 2 - dy) / r, w / r, h / r])
@@ -82,6 +87,25 @@ class Detector:
             x1, y1 = min(W, int(x + w)), min(H, int(y + h))
             dets.append({"cls": self.names.get(int(cls[i]), str(int(cls[i]))), "score": float(score[i]),
                          "box": (x0, y0, x1 - x0, y1 - y0), "center": ((x0 + x1) / 2, (y0 + y1) / 2)})
+        return dets
+
+    def _obb_dets(self, pred, cls, score, r, dx, dy, W, H):
+        """회전 상자 후보 → 회전 NMS → [{cls, score, center, box(감싸는 상자), obb, corners, long_axis}]."""
+        rects = [(((cx - dx) / r, (cy - dy) / r), (w / r, h / r), float(np.degrees(a)))
+                 for cx, cy, w, h, a in pred[:, [0, 1, 2, 3, -1]]]
+        dets = []
+        if not rects:
+            return dets
+        for i in np.array(cv.dnn.NMSBoxesRotated(rects, score.tolist(), self.conf, self.iou)).reshape(-1):
+            (cx, cy), (w, h), a = rects[i]
+            corners = cv.boxPoints(rects[i])
+            x0, y0 = max(0, int(corners[:, 0].min())), max(0, int(corners[:, 1].min()))
+            x1, y1 = min(W, int(corners[:, 0].max())), min(H, int(corners[:, 1].max()))
+            dets.append({"cls": self.names.get(int(cls[i]), str(int(cls[i]))), "score": float(score[i]),
+                         "box": (x0, y0, x1 - x0, y1 - y0), "center": (float(cx), float(cy)),
+                         "obb": (float(cx), float(cy), float(w), float(h), float(a)), "corners": corners,
+                         "long_axis": float((a if w >= h else a + 90.0) % 180.0),
+                         "aspect": float(max(w, h) / max(min(w, h), 1e-6))})
         return dets
 
 # ---------------------------------------------------------------------------
@@ -344,7 +368,8 @@ class Picker:
         self.at_init = True
         return steps
 
-    def pick(self, joints, grasp=True):
+    def pick(self, joints, grasp=True, drop=None):
+        """drop: 버릴 위치 관절 [J1..J5(,J6)] — 있으면 집은 뒤 그 위로 가서 놓고 초기 자세로 (그리퍼 연 채)."""
         a = self.arm
         steps = []
         if self.at_init and self.via is not None:
@@ -362,8 +387,97 @@ class Picker:
         steps.append(("집기", a.write(down, 600)))
         lift = list(up[:5]) + [g]
         steps.append(("살짝 들어 올리기", a.write(lift, a.move_ms // 2 + 300)))
+        if drop is not None:
+            steps.append(("버릴 위치 위로", a.write(list(drop[:5]) + [g])))
+            steps.append(("놓기", [*map(int, drop[:5]), a.grip(a.grip_open)]))
+            steps += self.go_init(None)
+            return steps
         steps += self.go_init(g if self.hold else None)
         return steps
+
+
+# 클래스별 처리 규칙 (인식된 클래스마다 잡는 방식을 다르게)
+#   rotate: 회전 상자의 긴 변 방향에 맞춰 손목(J5)을 돌릴지 (길쭉한 물체만)
+#   extra_close: 모델이 예측한 그리퍼 닫힘 값(J6)에 더 닫을 양 (물체에 닿으면 서보가 멈추고 힘을 유지)
+#   drop: 집은 뒤 버릴 곳. None = 잡은 채 초기 자세에서 대기, (u, v) = 탑뷰 픽셀 (예: 색종이 위치),
+#         [J1, J2, J3, J4, J5] = 직접 잰 관절값
+CLASS_RULES = {
+    "carton": dict(rotate=True, extra_close=10, drop=None),    # 우유곽: 눕혀 있으면 좁은 쪽을 쥐게 손목 회전
+    "yakult": dict(rotate=True, extra_close=8, drop=None),     # 요구르트병: 눕혀 있으면 손목 회전
+    "yogurt": dict(rotate=False, extra_close=8, drop=None),    # 요거트(컵): 위에서 보면 원형 → 회전 안 함
+    "vinyl": dict(rotate=False, extra_close=5, drop=None),     # 비닐: 얇아서 방향 상관없음
+    "a4": dict(rotate=False, extra_close=5, drop=None),        # 종이
+}
+DEFAULT_RULE = dict(rotate=False, extra_close=5, drop=None)
+
+
+def wrap90(a):
+    """각도를 (-90, 90]으로 (긴 변 방향은 180도 주기)."""
+    a = (a + 90.0) % 180.0 - 90.0
+    return 90.0 if a == -90.0 else a
+
+
+def arm_direction(ik, u, v):
+    """화면에서 회전축 → 물체 방향 각도 (0~180, x축 기준 시계 방향 = 회전 상자 각도와 같은 기준)."""
+    return math.degrees(math.atan2(v - ik.v0, u - ik.u0)) % 180.0
+
+
+def wrist_j5(j5_base, long_axis, u, v, ik, sign=1.0, offset=0.0):
+    """물체 긴 변이 팔 방향과 나란하면 손목 그대로(시연 기준), 틀어진 만큼 J5를 돌린다.
+    sign: 손목이 반대로 돌면 -1, offset: 시연 기준이 '긴 변 ⟂ 팔'이었다면 90."""
+    delta = wrap90(long_axis - arm_direction(ik, u, v) + offset)
+    j5 = j5_base + sign * delta
+    if j5 < 0:                          # 그리퍼는 180도 돌려도 같으므로 범위 안으로
+        j5 += 180.0
+    elif j5 > 180:
+        j5 -= 180.0
+    return float(np.clip(j5, 0, 180)), delta
+
+
+def stable_angle(history, ref, max_px=25):
+    """최근 프레임들에서 같은 물체의 긴 변 각도 중앙값 (180도 주기라 2배 각도 벡터로 평균)."""
+    vs = []
+    for dets in history:
+        same = [d for d in dets if d["cls"] == ref["cls"] and "long_axis" in d and
+                math.hypot(d["center"][0] - ref["center"][0], d["center"][1] - ref["center"][1]) <= max_px]
+        if same:
+            a = math.radians(2 * min(same, key=lambda d: math.hypot(d["center"][0] - ref["center"][0],
+                                                                    d["center"][1] - ref["center"][1]))["long_axis"])
+            vs.append((math.cos(a), math.sin(a)))
+    if not vs:
+        return ref.get("long_axis")
+    c, s_ = np.mean(vs, axis=0)
+    return (math.degrees(math.atan2(s_, c)) / 2.0) % 180.0
+
+
+def plan_grasp(ik, det, u, v, rule, angle=None, wrist_sign=1.0, wrist_offset=0.0, aspect_min=1.25):
+    """인식 결과 + 클래스 규칙 → (관절 [J1..J6], 설명). 관절 모델 예측에 손목 회전·더 닫기를 더한다."""
+    j, phi, d = ik.predict(u, v, det["cls"])
+    notes = []
+    angle = det.get("long_axis") if angle is None else angle
+    if rule.get("rotate") and angle is not None:
+        if det.get("aspect", 1.0) >= aspect_min:
+            j5, delta = wrist_j5(j[4], angle, u, v, ik, wrist_sign, wrist_offset)
+            notes.append("손목 J5 %d→%d (물체 %.0f°, 팔 방향과 %+.0f°)" % (round(j[4]), round(j5), angle, delta))
+            j[4] = j5
+        else:
+            notes.append("거의 정사각형(%.2f)이라 손목 그대로" % det.get("aspect", 1.0))
+    if rule.get("extra_close"):
+        j6 = min(180.0, j[5] + rule["extra_close"])
+        notes.append("그리퍼 %d→%d (+%d)" % (round(j[5]), round(j6), rule["extra_close"]))
+        j[5] = j6
+    return j, notes
+
+
+def drop_joints(ik, drop, approach_up=15):
+    """규칙의 drop → 버릴 위치 관절. (u, v) 픽셀이면 관절 모델로 계산하고 조금 위에서 놓는다."""
+    if drop is None:
+        return None
+    if len(drop) == 2:
+        j, _, _ = ik.predict(drop[0], drop[1], ik.base_class)
+        j[1] = min(j[1] + approach_up * 2, 180)
+        return j[:5]
+    return list(drop[:5])
 
 
 def pick_target(dets, ik, want="자동"):
@@ -394,10 +508,19 @@ def draw_dets(frame, dets, ik, target=None):
         inr = ik.in_range(*d["center"])
         col = COLORS.get(d["cls"], (0, 255, 0)) if inr else (128, 128, 128)
         th = 4 if target is d else 2
-        cv.rectangle(frame, (x, y), (x + w, y + h), col, th)
+        if "corners" in d:                                   # 회전 상자 + 긴 변 방향 선
+            cv.polylines(frame, [d["corners"].astype(np.int32)], True, col, th)
+            a = math.radians(d["long_axis"])
+            L = max(d["obb"][2], d["obb"][3]) / 2
+            p = np.array(d["center"])
+            q = np.array([math.cos(a), math.sin(a)]) * L
+            cv.line(frame, tuple(map(int, p - q)), tuple(map(int, p + q)), (255, 255, 255), 1)
+        else:
+            cv.rectangle(frame, (x, y), (x + w, y + h), col, th)
         cx, cy = int(d["center"][0]), int(d["center"][1])
         cv.drawMarker(frame, (cx, cy), (0, 0, 255), cv.MARKER_CROSS, 16, 2)
-        t = "%s %.2f%s" % (d["cls"], d["score"], "" if inr else " (out)")
+        t = "%s %.2f%s%s" % (d["cls"], d["score"], (" %.0fdeg" % d["long_axis"]) if "long_axis" in d else "",
+                             "" if inr else " (out)")
         cv.putText(frame, t, (x, max(15, y - 6)), cv.FONT_HERSHEY_SIMPLEX, 0.55, (0, 0, 0), 4)
         cv.putText(frame, t, (x, max(15, y - 6)), cv.FONT_HERSHEY_SIMPLEX, 0.55, col, 2)
     return frame
@@ -408,7 +531,8 @@ def draw_dets(frame, dets, ik, target=None):
 # ---------------------------------------------------------------------------
 def run_pick(detector_file="best.onnx", model_file="pixel_ik_cls.npz", camera="tcp://127.0.0.1:8554",
              init_pose=(90, 150, 0, 0, 90, 30), via_pose=None, grip_open=30, grip_close=None,
-             move_ms=1500, approach_up=15, conf=0.47, hold_after_grasp=True, init_at_start=True, n_vote=5):
+             move_ms=1500, approach_up=15, conf=0.47, hold_after_grasp=True, init_at_start=True, n_vote=5,
+             class_rules=None, wrist_sign=1.0, wrist_offset=0.0, aspect_min=1.25):
     import collections
     import ipywidgets as widgets
     from IPython.display import display
@@ -422,6 +546,10 @@ def run_pick(detector_file="best.onnx", model_file="pixel_ik_cls.npz", camera="t
             print("※ 시연이 없어 %s 자세로 잡는 클래스: %s" % (ik.base_class, ", ".join(miss)))
     arm = Arm(grip_open, move_ms, approach_up)
     picker = Picker(arm, init_pose, via_pose, grip_close, hold_after_grasp)
+    rules = dict(CLASS_RULES, **(class_rules or {}))
+    print("클래스별 처리:", "; ".join("%s(손목회전 %s, 더 닫기 +%d, 버리기 %s)" % (
+        c, "O" if r.get("rotate") else "X", r.get("extra_close", 0), "없음" if r.get("drop") is None else r["drop"])
+        for c, r in rules.items() if c in det.names.values()))
     raw = connect_camera(camera)
     if raw is None:
         return
@@ -474,12 +602,19 @@ def run_pick(detector_file="best.onnx", model_file="pixel_ik_cls.npz", camera="t
         if not ik.in_range(u, v):
             status.value = "<b style='color:red'>(%d, %d)는 배운 범위 밖이에요</b>" % (u, v)
             return
-        j, phi, d = ik.predict(u, v, tgt["cls"])
-        head = "%s (점수 %.2f) 중심 (u=%.0f, v=%.0f, 최근 %d프레임 중앙값) → 관절 %s%s" % (
-            tgt["cls"], tgt["score"], u, v, n, [int(round(x)) for x in j], cls_note(tgt["cls"]))
+        rule = rules.get(tgt["cls"], DEFAULT_RULE)
+        ang = stable_angle(list(st["hist"]), tgt)
+        j, notes = plan_grasp(ik, tgt, u, v, rule, ang, wrist_sign, wrist_offset, aspect_min)
+        drop = drop_joints(ik, rule.get("drop"), approach_up) if grasp else None
+        head = "%s (점수 %.2f) 중심 (u=%.0f, v=%.0f, 최근 %d프레임 중앙값) → 관절 %s%s%s" % (
+            tgt["cls"], tgt["score"], u, v, n, [int(round(x)) for x in j], cls_note(tgt["cls"]),
+            ("<br>처리: " + ", ".join(notes)) if notes else "")
+        tail = ""
+        if grasp:
+            tail = "<br>버릴 위치에 놓고 초기 자세로" if drop is not None else (
+                "<br>잡은 채로 초기 자세. [놓기]로 그리퍼를 여세요" if hold_after_grasp else "")
         in_background("집기" if grasp else "이동", lambda: head + "<br>" + "<br>".join(
-            "%s: %s" % s for s in picker.pick(j, grasp)) + ("<br>잡은 채로 초기 자세. [놓기]로 그리퍼를 여세요"
-                                                           if grasp and hold_after_grasp else ""))
+            "%s: %s" % s for s in picker.pick(j, grasp, drop)) + tail)
 
     b_pick.on_click(lambda _: do_pick(True))
     b_check.on_click(lambda _: do_pick(False))
@@ -542,15 +677,17 @@ def run_pick(detector_file="best.onnx", model_file="pixel_ik_cls.npz", camera="t
                 elif t is None:
                     info.value = "인식 %d개 | 집을 물체 없음 (범위 안에 없음) | %.1f FPS" % (len(st["dets"]), st["fps"])
                 else:
-                    j, phi, d = ik.predict(*t["center"], t["cls"])
-                    info.value = ("인식 %d개 | 선택: <b>%s</b> %.2f, 중심 (%.0f, %.0f) → 예측 관절 <b>%s</b>%s | %.1f FPS" % (
+                    j, notes = plan_grasp(ik, t, t["center"][0], t["center"][1], rules.get(t["cls"], DEFAULT_RULE),
+                                          None, wrist_sign, wrist_offset, aspect_min)
+                    info.value = ("인식 %d개 | 선택: <b>%s</b> %.2f, 중심 (%.0f, %.0f) → 관절 <b>%s</b>%s%s | %.1f FPS" % (
                         len(st["dets"]), t["cls"], t["score"], t["center"][0], t["center"][1],
-                        [int(round(x)) for x in j], cls_note(t["cls"]), st["fps"]))
+                        [int(round(x)) for x in j], cls_note(t["cls"]),
+                        ("<br>처리: " + ", ".join(notes)) if notes else "", st["fps"]))
         finally:
             cam.release()
             status.value += " | 카메라 닫힘"
 
-    UI.update(img=img_w, info=info, status=status, want=want_w, pick=lambda: do_pick(True),
+    UI.update(img=img_w, info=info, status=status, want=want_w, rules=rules, pick=lambda: do_pick(True),
               check=lambda: do_pick(False), init=lambda: b_init.click(), release=lambda: b_release.click(),
               stop=lambda: st.update(exit=True), busy=lambda: st["busy"], state=st, arm=arm, ik=ik)
     display(widgets.VBox([img_w, info, widgets.HBox([want_w, b_pick, b_check]),
