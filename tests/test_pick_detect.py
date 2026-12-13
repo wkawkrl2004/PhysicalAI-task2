@@ -185,3 +185,22 @@ def test_go_init_staged_avoids_upright():
     assert p.go_init()[-1][0] == "초기 자세"                  # 이미 초기 자세면 한 번만
     p2 = pk.Picker(A(), [90, 150, 0, 0, 90, 30], None, None, return_order=[])
     assert [s[0] for s in p2.go_init()] == ["초기 자세"]
+
+
+def test_arm_read_retries_flaky_servo():
+    import random
+    rnd = random.Random(0)
+
+    class Dev:
+        def Arm_serial_servo_read(self, i):
+            return None if rnd.random() < 0.6 else [100, 60, 40, 30, 90, 150][i - 1]
+    arm = pk.Arm.__new__(pk.Arm)
+    arm.dev = Dev()
+    assert arm.read(timeout=2.0) == [100, 60, 40, 30, 90, 150]   # 60%가 실패해도 다시 읽어서 다 채움
+
+    class Dead(Dev):
+        def Arm_serial_servo_read(self, i):
+            return None if i == 3 else 50
+    arm.dev = Dead()
+    j = arm.read(timeout=0.3)
+    assert j[2] is None and all(v == 50 for k, v in enumerate(j) if k != 2)   # 끝내 안 되는 관절만 None

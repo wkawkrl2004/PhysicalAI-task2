@@ -243,21 +243,30 @@ class Arm:
         j = self.read()
         return None if any(x is None for x in j) else [float(x) for x in j]
 
-    def read(self, tries=3):
-        """관절 6개 읽기 (못 읽으면 몇 번 더). 팔이 없으면 None 6개."""
+    def read(self, tries=3, timeout=2.0):
+        """관절 6개 읽기. 서보 읽기는 가끔 None이 나와서, 못 읽은 관절만 timeout초 동안 계속 다시 읽는다.
+        팔이 없으면 None 6개."""
         if self.dev is None:
             return [None] * 6
-        out = []
-        for i in range(1, 7):
-            v = None
-            for _ in range(tries):
-                v = self.dev.Arm_serial_servo_read(i)
-                if v is not None:
-                    break
+        out = [None] * 6
+        t_end = time.time() + timeout
+        while True:
+            for i in range(6):
+                if out[i] is not None:
+                    continue
+                for _ in range(tries):
+                    try:
+                        v = self.dev.Arm_serial_servo_read(i + 1)
+                    except Exception:
+                        v = None
+                    if v is not None:
+                        out[i] = v
+                        break
+                    time.sleep(0.03)
                 time.sleep(0.02)
-            out.append(v)
-            time.sleep(0.01)
-        return out
+            if all(v is not None for v in out) or time.time() > t_end:
+                return out
+            time.sleep(0.05)
 
 
 # ---------------------------------------------------------------------------
@@ -797,9 +806,20 @@ def run_pick(detector_file="best.onnx", model_file="pixel_ik_cls.npz", camera="t
         status.value = "토크 켜짐 (저장하지 않음)"
 
     def on_savedrop(_):
-        j = arm.read()
-        if any(x is None for x in j[:5]):
-            status.value = "<b style='color:red'>관절값을 못 읽었어요 %s. 다시 눌러 보세요</b>" % j
+        if st["busy"] or st["auto"]:
+            status.value = "<b>움직이는 중이에요</b>"
+            return
+        st["busy"] = True                                    # 읽는 동안 인식을 멈춰서 서보 읽기가 덜 실패하게
+        status.value = "관절값 읽는 중..."
+        try:
+            time.sleep(0.15)
+            j = arm.read()
+        finally:
+            st["busy"] = False
+        bad = [i + 1 for i in range(5) if j[i] is None]
+        if bad:
+            status.value = ("<b style='color:red'>J%s 값을 못 읽었어요 %s</b> — 팔을 받친 채로 잠깐 가만히 두고 다시 누르세요. "
+                            "계속 안 되면 그 관절 서보 선(연결)을 확인하세요" % (", J".join(map(str, bad)), j))
             return
         drops[paper_w.value] = [float(x) for x in j[:5]]
         save_drop_poses(drops, drop_file)
