@@ -167,10 +167,14 @@ def test_go_init_staged_avoids_upright():
     p = pk.Picker(arm, [90, 150, 0, 0, 90, 30], None, None)
     steps = p.go_init()
     poses = [s[1] for s in steps]
-    assert [s[0] for s in steps] == ["초기 자세로: 어깨 들기", "초기 자세로: J3J4", "초기 자세로: J1", "초기 자세로: J2"]
+    assert [s[0] for s in steps] == ["초기 자세로: 어깨 들기", "초기 자세로: J3", "초기 자세로: J1",
+                                     "초기 자세로: J2", "초기 자세로: J4"]
     assert poses[0] == [40, 70, 60, 40, 90, 30]              # 먼저 어깨만 30도 들어 바닥에서 띄움
-    assert poses[1] == [40, 70, 0, 0, 90, 30]                # 그다음 팔꿈치·손목 접기
-    assert poses[2] == [90, 70, 0, 0, 90, 30] and poses[-1] == [90, 150, 0, 0, 90, 30]
+    assert poses[1] == [40, 70, 0, 40, 90, 30]               # 팔꿈치만 접기 (손목은 아직 — 앞에서 접으면 바닥 긁음)
+    assert poses[2] == [90, 70, 0, 40, 90, 30] and poses[3] == [90, 150, 0, 40, 90, 30]
+    assert poses[-1] == [90, 150, 0, 0, 90, 30]              # 어깨가 뒤로 넘어간 뒤 손목 접기
+    for q in poses:                                          # 어깨가 앞쪽(90 미만)일 때는 손목을 접지 않음
+        assert not (q[1] < 90 and q[3] < 40)
     for q in poses:                                          # 팔이 펴진 채 어깨가 수직을 넘지 않음
         assert not (q[1] > 90 and q[2] > 45)
     arm.last = [40, 80, 60, 40, 90, 150]                     # 들어도 수직(90)까지만

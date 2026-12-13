@@ -389,11 +389,12 @@ class Picker:
     오는 길: 집기 → 살짝 들어 올리기 (접근 높이) → 바로 초기 자세
     """
 
-    STAGES = {"J3J4": (2, 3, 4), "J1": (0,), "J2": (1,)}   # 단계 이름 → 그 단계에서 맞추는 관절 (J5는 접을 때 같이)
+    STAGES = {"J3J4": (2, 3, 4), "J3": (2,), "J4": (3, 4), "J1": (0,), "J2": (1,)}   # 단계 → 맞추는 관절 (J5는 J4와 같이)
     # "J2up": 어깨(J2)만 return_lift도 들어 올림 (수직 90은 넘지 않음) — 앞으로 뻗은 채 접으면 바닥에 닿아서 먼저 띄움
+    # 손목(J4)은 앞쪽에서 접으면 그리퍼 끝이 바닥을 긁어서, 기본 순서에서는 어깨가 뒤로 넘어간 다음 마지막에 접음
 
     def __init__(self, arm, init_pose, via_pose, grip_close, hold_after_grasp=True,
-                 return_order=("J2up", "J3J4", "J1", "J2"), return_lift=30):
+                 return_order=("J2up", "J3", "J1", "J2", "J4"), return_lift=30):
         self.arm, self.init = arm, list(init_pose)
         self.return_order = tuple(return_order or ())
         self.return_lift = return_lift
@@ -657,7 +658,7 @@ def run_pick(detector_file="best.onnx", model_file="pixel_ik_cls.npz", camera="t
              move_ms=1500, approach_up=15, conf=0.47, hold_after_grasp=True, init_at_start=True, n_vote=5,
              class_rules=None, wrist_sign=1.0, wrist_offset=0.0, aspect_min=1.25,
              class_to_paper=None, paper_pixels=None, drop_file=DROP_FILE, paper_radius=45, auto_settle=1.0,
-             max_picks=6, return_order=("J2up", "J3J4", "J1", "J2"), return_lift=30):
+             max_picks=6, return_order=("J2up", "J3", "J1", "J2", "J4"), return_lift=30):
     import collections
     import ipywidgets as widgets
     from IPython.display import display
