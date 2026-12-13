@@ -490,6 +490,10 @@ class Picker:
             steps.append(("색종이 쪽으로 회전", a.write(pose)))
             steps.append(("버릴 위치 위로", a.write(list(drop[:5]) + [g])))
             steps.append(("놓기", [*map(int, drop[:5]), a.grip(a.grip_open)]))
+            # 놓은 자리에서 바로 접으면 그리퍼가 작업 구역 위를 낮게 지나가 다른 물체와 부딪힘 →
+            # 들어올 때 지나온 높은 자세로 먼저 되돌아가서 빠진 뒤 초기 자세로
+            back = list(pose[:5]) + [a.grip_open]
+            steps.append(("색종이에서 위로 빠지기", a.write(back)))
             steps += self.go_init(None)
             return steps
         steps += self.go_init(g if self.hold else None)
@@ -506,11 +510,11 @@ class Picker:
 #   offset: 모델이 예측한 집는 자세에 더할 각도 {"J2": -3, ...} — 늘 조금 높게/낮게 잡으면 여기서 보정
 #           (J2를 줄이면 팔이 앞·아래로 숙여져 그리퍼 끝이 내려감. 약 3도 ≈ 1 cm)
 CLASS_RULES = {
-    "carton": dict(rotate=True, extra_close=10, drop=None, rotate_lift=4),   # 우유곽: 눕혀 있으면 좁은 쪽을 쥐게 손목 회전
-    "yakult": dict(rotate=True, extra_close=8, drop=None, rotate_lift=4),    # 요구르트병: 눕혀 있으면 손목 회전
+    "carton": dict(rotate=True, extra_close=10, drop=None, rotate_lift=2),   # 우유곽: 눕혀 있으면 좁은 쪽을 쥐게 손목 회전
+    "yakult": dict(rotate=True, extra_close=8, drop=None, rotate_lift=2),    # 요구르트병: 눕혀 있으면 손목 회전
     "yogurt": dict(rotate=False, extra_close=20, drop=None),   # 요거트(컵): 원형이라 회전 안 함. 속이 비어 찌그러지며
                                                                #   빠지므로 더 세게 닫음
-    "vinyl": dict(rotate=True, extra_close=5, drop=None, rotate_lift=4),     # 비닐: 가로/세로에 따라 잡히는 게 달라 손목 회전
+    "vinyl": dict(rotate=True, extra_close=5, drop=None, rotate_lift=2),     # 비닐: 가로/세로에 따라 잡히는 게 달라 손목 회전
     "a4": dict(rotate=False, extra_close=5, drop=None, offset={"J2": -3}),   # 종이: 얇아서 1 cm 높으면 못 잡음 → 조금 더 내림
 }
 DEFAULT_RULE = dict(rotate=False, extra_close=5, drop=None)
