@@ -404,8 +404,9 @@ class Picker:
     # 넘기면 카메라 쪽을 쓸고 지나가서, 기본 순서는 어깨를 수직 조금 뒤(100)까지 세운 상태에서 손목을 접은 뒤 넘김
 
     def __init__(self, arm, init_pose, via_pose, grip_close, hold_after_grasp=True,
-                 return_order=("J2up", "J3", "J1", "J2=100", "J4", "J2"), return_lift=30):
+                 return_order=("J2up", "J3", "J1", "J2=100", "J4", "J2"), return_lift=30, drop_lift=30):
         self.arm, self.init = arm, list(init_pose)
+        self.drop_lift = drop_lift
         self.return_order = tuple(return_order or ())
         self.return_lift = return_lift
         self.via = list(via_pose) if via_pose else None
@@ -469,10 +470,19 @@ class Picker:
         lift = list(up[:5]) + [g]
         steps.append(("살짝 들어 올리기", a.write(lift, a.move_ms // 2 + 300)))
         if drop is not None:
-            carry = list(lift)
-            carry[1] = min(carry[1] + a.approach_up, 180)            # 옮기기 전에 조금 더 들어 물체·책상에 안 걸리게
-            steps.append(("들고 옮길 높이", a.write(carry, a.move_ms // 2 + 300)))
-            steps.append(("버릴 위치 위로", a.write(list(drop[:5]) + [g])))
+            # 한 번에 놓는 자세로 가면 낮은 높이로 몸통이 돌면서 바닥을 긁고 다른 물체를 밀어냄 →
+            # ① 들기 (수직 90까지만) ② 높은 채로 몸통 회전 ③ 놓는 자세 모양(J3~J5) ④ 어깨를 내려 놓는 자세로
+            ms = max(400, int(a.move_ms * 0.7))
+            pose = list(lift)
+            hi = min(pose[1] + self.drop_lift, max(pose[1], 90))
+            if hi - pose[1] >= 2:
+                pose[1] = hi
+                steps.append(("들고 옮길 높이", a.write(pose, ms)))
+            pose[0] = drop[0]
+            steps.append(("색종이 쪽으로 회전", a.write(pose)))
+            pose[2:5] = list(drop[2:5])
+            steps.append(("놓는 자세 모양", a.write(pose, ms)))
+            steps.append(("버릴 위치 위로", a.write(list(drop[:5]) + [g], ms)))
             steps.append(("놓기", [*map(int, drop[:5]), a.grip(a.grip_open)]))
             steps += self.go_init(None)
             return steps
@@ -490,8 +500,9 @@ class Picker:
 CLASS_RULES = {
     "carton": dict(rotate=True, extra_close=10, drop=None),    # 우유곽: 눕혀 있으면 좁은 쪽을 쥐게 손목 회전
     "yakult": dict(rotate=True, extra_close=8, drop=None),     # 요구르트병: 눕혀 있으면 손목 회전
-    "yogurt": dict(rotate=False, extra_close=8, drop=None),    # 요거트(컵): 위에서 보면 원형 → 회전 안 함
-    "vinyl": dict(rotate=False, extra_close=5, drop=None),     # 비닐: 얇아서 방향 상관없음
+    "yogurt": dict(rotate=False, extra_close=20, drop=None),   # 요거트(컵): 원형이라 회전 안 함. 속이 비어 찌그러지며
+                                                               #   빠지므로 더 세게 닫음
+    "vinyl": dict(rotate=True, extra_close=5, drop=None),      # 비닐: 가로/세로에 따라 잡히는 게 달라 손목 회전
     "a4": dict(rotate=False, extra_close=5, drop=None, offset={"J2": -3}),   # 종이: 얇아서 1 cm 높으면 못 잡음 → 조금 더 내림
 }
 DEFAULT_RULE = dict(rotate=False, extra_close=5, drop=None)
@@ -738,7 +749,7 @@ def run_pick(detector_file="best.onnx", model_file="pixel_ik_cls.npz", camera="t
              class_rules=None, wrist_sign=1.0, wrist_offset=0.0, aspect_min=1.25,
              class_to_paper=None, paper_pixels=None, drop_file=DROP_FILE, paper_radius=None, auto_settle=1.0,
              max_picks=6, return_order=("J2up", "J3", "J1", "J2=100", "J4", "J2"), return_lift=30,
-             paper_pix_file=PAPER_PIX_FILE, paper_size_cm=6.0, paper_margin_cm=1.0):
+             paper_pix_file=PAPER_PIX_FILE, paper_size_cm=6.0, paper_margin_cm=1.0, drop_lift=30):
     import collections
     import ipywidgets as widgets
     from IPython.display import display
@@ -751,7 +762,7 @@ def run_pick(detector_file="best.onnx", model_file="pixel_ik_cls.npz", camera="t
         if miss:
             print("※ 시연이 없어 %s 자세로 잡는 클래스: %s" % (ik.base_class, ", ".join(miss)))
     arm = Arm(grip_open, move_ms, approach_up)
-    picker = Picker(arm, init_pose, via_pose, grip_close, hold_after_grasp, return_order, return_lift)
+    picker = Picker(arm, init_pose, via_pose, grip_close, hold_after_grasp, return_order, return_lift, drop_lift)
     rules = dict(CLASS_RULES, **(class_rules or {}))
     c2p = dict(CLASS_TO_PAPER, **(class_to_paper or {}))
     papers = {k: tuple(v) for k, v in (paper_pixels or {}).items() if v}   # 설정 셀의 PAPERS

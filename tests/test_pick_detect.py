@@ -84,8 +84,10 @@ def test_plan_grasp_by_class(tmp_path):
     assert j[5] == min(180, base[5] + 10) and len(notes) == 2
     j2, _ = pk.plan_grasp(ik, dict(det, aspect=1.05), u, v, pk.CLASS_RULES["carton"])   # 정사각형 → 손목 그대로
     assert j2[4] == base[4]
-    j3, _ = pk.plan_grasp(ik, dict(det, cls="vinyl"), u, v, pk.CLASS_RULES["vinyl"])   # 비닐은 회전 안 함
-    assert j3[4] == base[4] and j3[5] == min(180, base[5] + 5)
+    j3, _ = pk.plan_grasp(ik, dict(det, cls="yogurt"), u, v, pk.CLASS_RULES["yogurt"])  # 요거트(원형)는 회전 안 함
+    assert j3[4] == base[4] and j3[5] == min(180, base[5] + 20)                       # 속이 빈 컵은 더 세게
+    j4, _ = pk.plan_grasp(ik, dict(det, cls="vinyl"), u, v, pk.CLASS_RULES["vinyl"])    # 비닐은 손목 회전
+    assert j4[4] != base[4]
     dj = pk.drop_joints(ik, (u, v), approach_up=15)
     assert len(dj) == 5 and dj[1] >= base[1]
 
@@ -99,7 +101,8 @@ def test_picker_drop():
     p = pk.Picker(arm, [90, 150, 0, 0, 90, 30], None, None)
     steps = p.pick([60, 50, 30, 40, 70, 150], grasp=True, drop=[20, 80, 30, 30, 90])
     names = [s[0] for s in steps]
-    assert names == ["접근 (위쪽)", "내려가기", "집기", "살짝 들어 올리기", "들고 옮길 높이", "버릴 위치 위로", "놓기", "초기 자세"]
+    assert names == ["접근 (위쪽)", "내려가기", "집기", "살짝 들어 올리기", "들고 옮길 높이", "색종이 쪽으로 회전",
+                     "놓는 자세 모양", "버릴 위치 위로", "놓기", "초기 자세"]
     assert steps[2][1][4] == 70 and steps[2][1][5] == 150           # 손목·그리퍼 예측값 그대로 사용
     assert steps[-1][1] == [90, 150, 0, 0, 90, 30]                  # 놓은 뒤 그리퍼 연 채 초기 자세
 
@@ -148,7 +151,11 @@ def test_picker_drop_carries_higher():
     steps = p.pick([60, 50, 30, 40, 70, 150], grasp=True, drop=[20, 80, 30, 30, 90])
     names = [s[0] for s in steps]
     assert names.index("들고 옮길 높이") == names.index("살짝 들어 올리기") + 1
-    assert steps[names.index("들고 옮길 높이")][1][1] == 80          # 50 + 15 + 15
+    st_ = {n: q for n, q in steps}
+    assert st_["들고 옮길 높이"][1] == 90                            # 50 + 15 + 30 → 수직 90까지만
+    assert st_["색종이 쪽으로 회전"][:2] == [20, 90]                  # 높은 채로 몸통만 돌림
+    assert st_["놓는 자세 모양"] == [20, 90, 30, 30, 90, 150]        # 어깨는 높게 둔 채 팔·손목 모양
+    assert st_["버릴 위치 위로"] == [20, 80, 30, 30, 90, 150]        # 마지막에 어깨를 내려 놓는 자세
 
 
 def test_go_init_staged_avoids_upright():
