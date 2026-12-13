@@ -99,7 +99,7 @@ def test_picker_drop():
     p = pk.Picker(arm, [90, 150, 0, 0, 90, 30], None, None)
     steps = p.pick([60, 50, 30, 40, 70, 150], grasp=True, drop=[20, 80, 30, 30, 90])
     names = [s[0] for s in steps]
-    assert names == ["접근 (위쪽)", "내려가기", "집기", "살짝 들어 올리기", "버릴 위치 위로", "놓기", "초기 자세"]
+    assert names == ["접근 (위쪽)", "내려가기", "집기", "살짝 들어 올리기", "들고 옮길 높이", "버릴 위치 위로", "놓기", "초기 자세"]
     assert steps[2][1][4] == 70 and steps[2][1][5] == 150           # 손목·그리퍼 예측값 그대로 사용
     assert steps[-1][1] == [90, 150, 0, 0, 90, 30]                  # 놓은 뒤 그리퍼 연 채 초기 자세
 
@@ -115,3 +115,37 @@ def test_obb_decode_synthetic():
     assert len(dets) == 1 and dets[0]["cls"] == "carton"
     assert abs(dets[0]["center"][1] - 220) < 1e-6 and abs(dets[0]["long_axis"] - 30) < 1e-3
     assert abs(dets[0]["aspect"] - 2.4) < 1e-6 and dets[0]["corners"].shape == (4, 2)
+
+
+def test_sort_helpers(tmp_path):
+    class IK:
+        def in_range(self, u, v):
+            return v < 300
+    d = lambda c, s, ctr: {"cls": c, "score": s, "center": ctr, "box": (0, 0, 1, 1)}
+    dets = [d("carton", 0.9, (300, 75)),      # 정면 색종이 위 → 이미 놓음
+            d("vinyl", 0.6, (200, 200)),
+            d("yakult", 0.8, (250, 150)),
+            d("yogurt", 0.95, (100, 350)),    # 범위 밖
+            d("a4", 0.99, (320, 200))]        # front 자세 없음
+    papers = {"front": (300, 70), "left": (90, 300), "right": (540, 300)}
+    drops = {"left": [1, 2, 3, 4, 5], "right": [5, 4, 3, 2, 1]}
+    assert pk.near_paper((300, 75), papers) == "front" and pk.near_paper((200, 200), papers) is None
+    c = pk.sort_candidates(dets, IK(), pk.CLASS_TO_PAPER, drops, papers)
+    assert [x["cls"] for x in c] == ["yakult", "vinyl"]
+    c = pk.sort_candidates(dets, IK(), pk.CLASS_TO_PAPER, drops, papers, skip=[("yakult", 255, 150)])
+    assert [x["cls"] for x in c] == ["vinyl"]
+    p = str(tmp_path / "drop.json")
+    pk.save_drop_poses({"front": [90.4, 40, 60, 40, 90, 150]}, p)
+    assert pk.load_drop_poses(p) == {"front": [90.0, 40.0, 60.0, 40.0, 90.0]}
+    assert pk.load_drop_poses(str(tmp_path / "none.json")) == {}
+
+
+def test_picker_drop_carries_higher():
+    class A(FakeArm):
+        def grip(self, value, ms=500):
+            return value
+    p = pk.Picker(A(), [90, 150, 0, 0, 90, 30], None, None)
+    steps = p.pick([60, 50, 30, 40, 70, 150], grasp=True, drop=[20, 80, 30, 30, 90])
+    names = [s[0] for s in steps]
+    assert names.index("들고 옮길 높이") == names.index("살짝 들어 올리기") + 1
+    assert steps[names.index("들고 옮길 높이")][1][1] == 80          # 50 + 15 + 15

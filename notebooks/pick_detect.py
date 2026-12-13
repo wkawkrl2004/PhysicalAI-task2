@@ -226,6 +226,26 @@ class Arm:
             time.sleep(ms / 1000.0 + 0.1)
         return int(value)
 
+    def torque(self, on):
+        if self.dev is not None:
+            self.dev.Arm_serial_set_torque(1 if on else 0)
+
+    def read(self, tries=3):
+        """관절 6개 읽기 (못 읽으면 몇 번 더). 팔이 없으면 None 6개."""
+        if self.dev is None:
+            return [None] * 6
+        out = []
+        for i in range(1, 7):
+            v = None
+            for _ in range(tries):
+                v = self.dev.Arm_serial_servo_read(i)
+                if v is not None:
+                    break
+                time.sleep(0.02)
+            out.append(v)
+            time.sleep(0.01)
+        return out
+
 
 # ---------------------------------------------------------------------------
 # 카메라 (가장 최근 화면만 유지)
@@ -388,6 +408,9 @@ class Picker:
         lift = list(up[:5]) + [g]
         steps.append(("살짝 들어 올리기", a.write(lift, a.move_ms // 2 + 300)))
         if drop is not None:
+            carry = list(lift)
+            carry[1] = min(carry[1] + a.approach_up, 180)            # 옮기기 전에 조금 더 들어 물체·책상에 안 걸리게
+            steps.append(("들고 옮길 높이", a.write(carry, a.move_ms // 2 + 300)))
             steps.append(("버릴 위치 위로", a.write(list(drop[:5]) + [g])))
             steps.append(("놓기", [*map(int, drop[:5]), a.grip(a.grip_open)]))
             steps += self.go_init(None)
@@ -480,6 +503,64 @@ def drop_joints(ik, drop, approach_up=15):
     return list(drop[:5])
 
 
+# 분리수거: 클래스 → 분류 → 색종이 (top_perception.py와 같은 규칙)
+CLASS_TO_PAPER = {"a4": "front", "carton": "front",        # 종이류 → 정면 색종이
+                  "vinyl": "left",                          # 비닐 → 왼쪽 색종이
+                  "yakult": "right", "yogurt": "right"}     # 플라스틱 → 오른쪽 색종이
+PAPER_LABEL = {"front": "정면", "left": "왼쪽", "right": "오른쪽"}
+DROP_FILE = "drop_poses.json"
+
+
+def load_drop_poses(path=DROP_FILE):
+    try:
+        with open(path) as f:
+            return {k: [float(x) for x in v][:5] for k, v in json.load(f).items()}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_drop_poses(poses, path=DROP_FILE):
+    with open(path, "w") as f:
+        json.dump({k: [int(round(x)) for x in v] for k, v in poses.items()}, f, ensure_ascii=False, indent=1)
+
+
+def near_paper(center, paper_pixels, radius=45):
+    """물체 중심이 색종이 픽셀 위치 radius 안이면 그 색종이 이름 (이미 놓은 물체)."""
+    for k, p in (paper_pixels or {}).items():
+        if p is not None and math.hypot(center[0] - p[0], center[1] - p[1]) <= radius:
+            return k
+    return None
+
+
+def sort_candidates(dets, ik, class_to_paper, drop_poses, paper_pixels, radius=45, skip=()):
+    """자동 분리수거에서 집을 물체: 관절 모델 범위 안, 색종이 위가 아님, 놓을 색종이 자세가 있음, 실패 목록 아님.
+    점수 높은 순."""
+    out = []
+    for d in dets:
+        paper = class_to_paper.get(d["cls"])
+        if paper is None or paper not in drop_poses or not ik.in_range(*d["center"]):
+            continue
+        if near_paper(d["center"], paper_pixels, radius):
+            continue
+        if any(d["cls"] == c and math.hypot(d["center"][0] - u, d["center"][1] - v) < 30 for c, u, v in skip):
+            continue
+        out.append(d)
+    return sorted(out, key=lambda d: -d["score"])
+
+
+def draw_papers(frame, paper_pixels, class_to_paper, drop_poses, radius=45):
+    for k, p in (paper_pixels or {}).items():
+        if p is None:
+            continue
+        col = (0, 200, 0) if k in drop_poses else (0, 140, 255)
+        cv.circle(frame, (int(p[0]), int(p[1])), radius, col, 2)
+        names = ",".join(c for c, v in class_to_paper.items() if v == k)
+        t = "%s: %s%s" % (k, names, "" if k in drop_poses else " (no pose)")
+        cv.putText(frame, t, (int(p[0]) - radius, int(p[1]) + radius + 16), cv.FONT_HERSHEY_SIMPLEX, 0.45, (0, 0, 0), 3)
+        cv.putText(frame, t, (int(p[0]) - radius, int(p[1]) + radius + 16), cv.FONT_HERSHEY_SIMPLEX, 0.45, col, 1)
+    return frame
+
+
 def pick_target(dets, ik, want="자동"):
     """집을 물체 고르기: want가 클래스 이름이면 그 클래스만. 범위 안 → 점수 높은 순."""
     cand = [d for d in dets if want in ("자동", d["cls"])]
@@ -532,7 +613,9 @@ def draw_dets(frame, dets, ik, target=None):
 def run_pick(detector_file="best.onnx", model_file="pixel_ik_cls.npz", camera="tcp://127.0.0.1:8554",
              init_pose=(90, 150, 0, 0, 90, 30), via_pose=None, grip_open=30, grip_close=None,
              move_ms=1500, approach_up=15, conf=0.47, hold_after_grasp=True, init_at_start=True, n_vote=5,
-             class_rules=None, wrist_sign=1.0, wrist_offset=0.0, aspect_min=1.25):
+             class_rules=None, wrist_sign=1.0, wrist_offset=0.0, aspect_min=1.25,
+             class_to_paper=None, paper_pixels=None, drop_file=DROP_FILE, paper_radius=45, auto_settle=1.0,
+             max_picks=6):
     import collections
     import ipywidgets as widgets
     from IPython.display import display
@@ -547,6 +630,13 @@ def run_pick(detector_file="best.onnx", model_file="pixel_ik_cls.npz", camera="t
     arm = Arm(grip_open, move_ms, approach_up)
     picker = Picker(arm, init_pose, via_pose, grip_close, hold_after_grasp)
     rules = dict(CLASS_RULES, **(class_rules or {}))
+    c2p = dict(CLASS_TO_PAPER, **(class_to_paper or {}))
+    papers = dict(paper_pixels or {})
+    drops = load_drop_poses(drop_file)
+    print("분리수거:", "; ".join("%s → %s 색종이%s" % (c, PAPER_LABEL.get(k, k), "" if k in drops else " (놓는 자세 없음)")
+                              for c, k in c2p.items() if c in det.names.values()))
+    if not papers:
+        print("※ PAPERS(색종이 픽셀 위치)가 비어 있어요. 자동 분리수거 때 이미 놓은 물체를 다시 집을 수 있어요")
     print("클래스별 처리:", "; ".join("%s(손목회전 %s, 더 닫기 +%d, 버리기 %s)" % (
         c, "O" if r.get("rotate") else "X", r.get("extra_close", 0), "없음" if r.get("drop") is None else r["drop"])
         for c, r in rules.items() if c in det.names.values()))
@@ -564,10 +654,17 @@ def run_pick(detector_file="best.onnx", model_file="pixel_ik_cls.npz", camera="t
     b_init = widgets.Button(description='초기 자세', layout=lay)
     b_release = widgets.Button(description='놓기 (그리퍼 열기)', layout=lay)
     b_exit = widgets.Button(description='종료', button_style='danger', layout=widgets.Layout(width='100px', height='38px'))
+    paper_w = widgets.Dropdown(options=[("%s 색종이" % PAPER_LABEL[k], k) for k in ("front", "left", "right")],
+                               description='색종이', layout=widgets.Layout(width='240px'))
+    b_free = widgets.Button(description='토크 끄기 (자세 잡기)', button_style='warning', layout=lay)
+    b_savedrop = widgets.Button(description='지금 자세 = 놓는 자세', button_style='success', layout=lay)
+    b_godrop = widgets.Button(description='놓는 자세로 가 보기', layout=lay)
+    b_auto = widgets.Button(description='자동 분리수거 시작', button_style='danger', layout=widgets.Layout(width='170px', height='38px'))
+    b_stop = widgets.Button(description='자동 정지', layout=lay)
     info = widgets.HTML()
     status = widgets.HTML()
     st = {"exit": False, "busy": False, "dets": [], "target": None, "click": None, "fps": 0.0,
-          "hist": collections.deque(maxlen=n_vote)}
+          "hist": collections.deque(maxlen=n_vote), "auto": False, "skip": [], "tried": [], "done": []}
 
     def in_background(name, fn):
         if st["busy"]:
@@ -593,34 +690,144 @@ def run_pick(detector_file="best.onnx", model_file="pixel_ik_cls.npz", camera="t
         used, known = ik.resolve(c)
         return "" if known else " <span style='color:orange'>(%s 시연 없음 → %s 자세로 계산)</span>" % (c, used)
 
+    def plan_for(tgt, grasp, to_paper):
+        """목표 → (관절, 버릴 자세, 설명). to_paper면 클래스의 색종이 놓는 자세로."""
+        (u, v), n = stable_center(list(st["hist"]), tgt)
+        if not ik.in_range(u, v):
+            return None, None, "<b style='color:red'>(%d, %d)는 배운 범위 밖이에요</b>" % (u, v)
+        rule = rules.get(tgt["cls"], DEFAULT_RULE)
+        ang = stable_angle(list(st["hist"]), tgt)
+        j, notes = plan_grasp(ik, tgt, u, v, rule, ang, wrist_sign, wrist_offset, aspect_min)
+        drop = None
+        if grasp:
+            paper = c2p.get(tgt["cls"])
+            if to_paper and paper in drops:
+                drop = drops[paper]
+                notes.append("%s 색종이에 놓기" % PAPER_LABEL.get(paper, paper))
+            elif rule.get("drop") is not None:
+                drop = drop_joints(ik, rule.get("drop"), approach_up)
+        head = "%s (점수 %.2f) 중심 (u=%.0f, v=%.0f, 최근 %d프레임 중앙값) → 관절 %s%s%s" % (
+            tgt["cls"], tgt["score"], u, v, n, [int(round(x)) for x in j], cls_note(tgt["cls"]),
+            ("<br>처리: " + ", ".join(notes)) if notes else "")
+        return j, drop, head
+
+    def execute(tgt, grasp, to_paper=True):
+        """집기 실행 (호출한 스레드에서 끝까지). 결과 글을 돌려준다."""
+        j, drop, head = plan_for(tgt, grasp, to_paper)
+        if j is None:
+            return head
+        steps = picker.pick(j, grasp, drop)
+        tail = ""
+        if grasp:
+            tail = "<br>색종이에 놓고 초기 자세로" if drop is not None else (
+                "<br>잡은 채로 초기 자세. [놓기]로 그리퍼를 여세요" if hold_after_grasp else "")
+        return head + "<br>" + "<br>".join("%s: %s" % s_ for s_ in steps) + tail
+
     def do_pick(grasp):
         tgt = st["target"]
         if tgt is None:
             status.value = "<b style='color:red'>집을 물체가 없어요</b> (초록 테두리 안에서 인식된 물체가 있어야 해요)"
             return
-        (u, v), n = stable_center(list(st["hist"]), tgt)
-        if not ik.in_range(u, v):
-            status.value = "<b style='color:red'>(%d, %d)는 배운 범위 밖이에요</b>" % (u, v)
+        in_background("집기" if grasp else "이동", lambda: execute(tgt, grasp))
+
+    # --- 색종이 놓는 자세 가르치기 ---
+    def on_free(_):
+        if st["busy"] or st["auto"]:
+            status.value = "<b>움직이는 중에는 토크를 끌 수 없어요</b>"
             return
-        rule = rules.get(tgt["cls"], DEFAULT_RULE)
-        ang = stable_angle(list(st["hist"]), tgt)
-        j, notes = plan_grasp(ik, tgt, u, v, rule, ang, wrist_sign, wrist_offset, aspect_min)
-        drop = drop_joints(ik, rule.get("drop"), approach_up) if grasp else None
-        head = "%s (점수 %.2f) 중심 (u=%.0f, v=%.0f, 최근 %d프레임 중앙값) → 관절 %s%s%s" % (
-            tgt["cls"], tgt["score"], u, v, n, [int(round(x)) for x in j], cls_note(tgt["cls"]),
-            ("<br>처리: " + ", ".join(notes)) if notes else "")
-        tail = ""
-        if grasp:
-            tail = "<br>버릴 위치에 놓고 초기 자세로" if drop is not None else (
-                "<br>잡은 채로 초기 자세. [놓기]로 그리퍼를 여세요" if hold_after_grasp else "")
-        in_background("집기" if grasp else "이동", lambda: head + "<br>" + "<br>".join(
-            "%s: %s" % s for s in picker.pick(j, grasp, drop)) + tail)
+        arm.torque(False)
+        status.value = ("<b style='color:orange'>토크 꺼짐</b>: 팔을 손으로 받치고 %s 색종이 위, 물체를 놓을 높이로 맞춘 뒤 "
+                        "[지금 자세 = 놓는 자세]" % PAPER_LABEL[paper_w.value])
+
+    def on_savedrop(_):
+        j = arm.read()
+        if any(x is None for x in j[:5]):
+            status.value = "<b style='color:red'>관절값을 못 읽었어요 %s. 다시 눌러 보세요</b>" % j
+            return
+        drops[paper_w.value] = [float(x) for x in j[:5]]
+        save_drop_poses(drops, drop_file)
+        arm.torque(True)
+        status.value = "%s 색종이 놓는 자세 저장: %s (%s) · 토크 켜짐" % (PAPER_LABEL[paper_w.value], [int(x) for x in j[:5]], drop_file)
+
+    def on_godrop(_):
+        k = paper_w.value
+        if k not in drops:
+            status.value = "<b style='color:red'>%s 색종이 놓는 자세가 아직 없어요</b>" % PAPER_LABEL[k]
+            return
+        in_background("놓는 자세로", lambda: "%s 색종이 놓는 자세: %s → 초기 자세 버튼으로 돌아가세요" % (
+            PAPER_LABEL[k], arm.write(list(drops[k]) + [grip_open])))
+
+    # --- 자동 분리수거 ---
+    def auto_loop():
+        empty, done = 0, 0
+        status.value = "자동 분리수거 시작"
+        try:
+            if not picker.at_init:
+                st["busy"] = True
+                picker.go_init()
+                st["busy"] = False
+            while st["auto"] and not st["exit"] and done < max_picks:
+                st["hist"].clear()
+                time.sleep(auto_settle)                         # 팔이 빠진 화면으로 몇 프레임 인식
+                while st["auto"] and len(st["hist"]) < st["hist"].maxlen:
+                    time.sleep(0.05)
+                cands = sort_candidates(st["dets"], ik, c2p, drops, papers, paper_radius, st["skip"])
+                if not cands:
+                    empty += 1
+                    status.value = "집을 물체를 찾는 중... (%d/3)" % empty
+                    if empty >= 3:
+                        break
+                    continue
+                empty = 0
+                tgt = cands[0]
+                st["busy"] = True
+                try:
+                    msg = execute(tgt, True, to_paper=True)
+                finally:
+                    st["busy"] = False
+                done += 1
+                st["done"].append((tgt["cls"], c2p.get(tgt["cls"])))
+                # 같은 자리를 두 번 집었는데도 또 보이면 (집기 실패) 그 물체는 건너뜀
+                key = (tgt["cls"], tgt["center"][0], tgt["center"][1])
+                n_same = sum(1 for c, u, v in st["tried"] if c == key[0] and math.hypot(u - key[1], v - key[2]) < 30)
+                st["tried"].append(key)
+                if n_same >= 1:
+                    st["skip"].append(key)
+                    msg += "<br><span style='color:orange'>같은 자리를 두 번 집어서 이 물체는 건너뛰어요 (집기 실패?)</span>"
+                status.value = "%d번째 완료<br>%s" % (done, msg)
+            status.value += "<br><b>자동 분리수거 끝: %d개 처리</b> %s" % (
+                done, ", ".join("%s→%s" % (c, PAPER_LABEL.get(k, k)) for c, k in st["done"][-done:]) if done else "")
+        except Exception as e:
+            status.value = "<b style='color:red'>자동 분리수거 오류: %s</b>" % e
+        finally:
+            st["auto"], st["busy"] = False, False
+
+    def on_auto(_):
+        if st["auto"] or st["busy"]:
+            return
+        if not papers:
+            status.value = ("<b style='color:red'>PAPERS(색종이 픽셀 위치)를 먼저 설정하세요</b> — 없으면 이미 놓은 물체를 "
+                            "다시 집어요")
+            return
+        missing = sorted({PAPER_LABEL[k] for k in c2p.values() if k not in drops})
+        if missing:
+            status.value = "<b style='color:red'>놓는 자세가 없는 색종이: %s</b> (먼저 가르쳐 주세요)" % ", ".join(missing)
+            return
+        st["auto"], st["skip"], st["tried"] = True, [], []
+        threading.Thread(target=auto_loop, daemon=True).start()
+
+    def on_stop(_):
+        st["auto"] = False
+        status.value += "<br>정지 요청 (지금 동작이 끝나면 멈춰요)"
 
     b_pick.on_click(lambda _: do_pick(True))
     b_check.on_click(lambda _: do_pick(False))
     b_init.on_click(lambda _: in_background("초기 자세", lambda: "<br>".join("%s: %s" % s for s in picker.go_init())))
     b_release.on_click(lambda _: in_background("놓기", lambda: "그리퍼 열기: %d" % arm.grip(grip_open)))
-    b_exit.on_click(lambda _: st.update(exit=True))
+    b_exit.on_click(lambda _: st.update(exit=True, auto=False))
+    for b, f in ((b_free, on_free), (b_savedrop, on_savedrop), (b_godrop, on_godrop), (b_auto, on_auto),
+                 (b_stop, on_stop)):
+        b.on_click(f)
 
     try:                                                  # ipyevents가 있으면 상자를 클릭해서 고르기
         from ipyevents import Event
@@ -659,6 +866,7 @@ def run_pick(detector_file="best.onnx", model_file="pixel_ik_cls.npz", camera="t
                     continue
                 view = frame.copy()
                 draw_reach(view, ik)
+                draw_papers(view, papers, c2p, drops, paper_radius)
                 if st["busy"]:                              # 팔이 화면에 들어오므로 인식하지 않음
                     st["dets"], st["target"] = [], None
                     cv.putText(view, "MOVING", (10, 30), cv.FONT_HERSHEY_SIMPLEX, 0.9, (0, 0, 255), 2)
@@ -689,9 +897,15 @@ def run_pick(detector_file="best.onnx", model_file="pixel_ik_cls.npz", camera="t
 
     UI.update(img=img_w, info=info, status=status, want=want_w, rules=rules, pick=lambda: do_pick(True),
               check=lambda: do_pick(False), init=lambda: b_init.click(), release=lambda: b_release.click(),
-              stop=lambda: st.update(exit=True), busy=lambda: st["busy"], state=st, arm=arm, ik=ik)
+              stop=lambda: st.update(exit=True, auto=False), busy=lambda: st["busy"], state=st, arm=arm, ik=ik,
+              paper=paper_w, free=lambda: on_free(None), savedrop=lambda: on_savedrop(None),
+              godrop=lambda: on_godrop(None), auto=lambda: on_auto(None), auto_stop=lambda: on_stop(None),
+              drops=drops)
     display(widgets.VBox([img_w, info, widgets.HBox([want_w, b_pick, b_check]),
-                          widgets.HBox([b_init, b_release, b_exit]), status]))
+                          widgets.HBox([b_init, b_release, b_exit]),
+                          widgets.HTML("<b>분리수거</b>: 색종이마다 놓는 자세를 한 번 가르친 뒤 [자동 분리수거 시작]"),
+                          widgets.HBox([paper_w, b_free, b_savedrop, b_godrop]),
+                          widgets.HBox([b_auto, b_stop]), status]))
     status.value = hint
     if init_at_start:                                       # 시작할 때 초기 자세로 (탑뷰를 가리지 않게)
         in_background("초기 자세", lambda: hint + "<br>" + "<br>".join("%s: %s" % s for s in picker.go_init()))
