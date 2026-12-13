@@ -204,3 +204,10 @@ def test_arm_read_retries_flaky_servo():
     arm.dev = Dead()
     j = arm.read(timeout=0.3)
     assert j[2] is None and all(v == 50 for k, v in enumerate(j) if k != 2)   # 끝내 안 되는 관절만 None
+
+
+def test_paper_pixels_file(tmp_path):
+    p = str(tmp_path / "pp.json")
+    pk.save_paper_pixels({"front": (300.4, 70), "left": None, "right": (540, 300)}, p)
+    assert pk.load_paper_pixels(p) == {"front": (300.0, 70.0), "right": (540.0, 300.0)}
+    assert pk.load_paper_pixels(str(tmp_path / "none.json")) == {}

@@ -585,6 +585,22 @@ def save_drop_poses(poses, path=DROP_FILE):
         json.dump({k: [int(round(x)) for x in v] for k, v in poses.items()}, f, ensure_ascii=False, indent=1)
 
 
+PAPER_PIX_FILE = "paper_pixels.json"
+
+
+def load_paper_pixels(path=PAPER_PIX_FILE):
+    try:
+        with open(path) as f:
+            return {k: (float(v[0]), float(v[1])) for k, v in json.load(f).items() if v}
+    except (OSError, ValueError, TypeError, IndexError):
+        return {}
+
+
+def save_paper_pixels(papers, path=PAPER_PIX_FILE):
+    with open(path, "w") as f:
+        json.dump({k: [int(round(v[0])), int(round(v[1]))] for k, v in papers.items() if v}, f, indent=1)
+
+
 def near_paper(center, paper_pixels, radius=45):
     """물체 중심이 색종이 픽셀 위치 radius 안이면 그 색종이 이름 (이미 놓은 물체)."""
     for k, p in (paper_pixels or {}).items():
@@ -676,7 +692,8 @@ def run_pick(detector_file="best.onnx", model_file="pixel_ik_cls.npz", camera="t
              move_ms=1500, approach_up=15, conf=0.47, hold_after_grasp=True, init_at_start=True, n_vote=5,
              class_rules=None, wrist_sign=1.0, wrist_offset=0.0, aspect_min=1.25,
              class_to_paper=None, paper_pixels=None, drop_file=DROP_FILE, paper_radius=45, auto_settle=1.0,
-             max_picks=6, return_order=("J2up", "J3", "J1", "J2=100", "J4", "J2"), return_lift=30):
+             max_picks=6, return_order=("J2up", "J3", "J1", "J2=100", "J4", "J2"), return_lift=30,
+             paper_pix_file=PAPER_PIX_FILE):
     import collections
     import ipywidgets as widgets
     from IPython.display import display
@@ -692,12 +709,16 @@ def run_pick(detector_file="best.onnx", model_file="pixel_ik_cls.npz", camera="t
     picker = Picker(arm, init_pose, via_pose, grip_close, hold_after_grasp, return_order, return_lift)
     rules = dict(CLASS_RULES, **(class_rules or {}))
     c2p = dict(CLASS_TO_PAPER, **(class_to_paper or {}))
-    papers = dict(paper_pixels or {})
+    papers = {k: tuple(v) for k, v in (paper_pixels or {}).items() if v}   # 설정 셀의 PAPERS
+    saved = load_paper_pixels(paper_pix_file)                              # 화면에서 지정해 저장한 값이 있으면 그걸 씀
+    if saved:
+        papers.update(saved)
+        print("색종이 픽셀 위치 (%s): %s" % (paper_pix_file, {k: tuple(map(int, v)) for k, v in saved.items()}))
     drops = load_drop_poses(drop_file)
     print("분리수거:", "; ".join("%s → %s 색종이%s" % (c, PAPER_LABEL.get(k, k), "" if k in drops else " (놓는 자세 없음)")
                               for c, k in c2p.items() if c in det.names.values()))
     if not papers:
-        print("※ PAPERS(색종이 픽셀 위치)가 비어 있어요. 자동 분리수거 때 이미 놓은 물체를 다시 집을 수 있어요")
+        print("※ 색종이 픽셀 위치가 없어요. 화면의 [색종이 위치 지정]으로 정해 주세요 (자동 분리수거에 필요)")
     print("클래스별 처리:", "; ".join("%s(손목회전 %s, 더 닫기 +%d, 버리기 %s)" % (
         c, "O" if r.get("rotate") else "X", r.get("extra_close", 0), "없음" if r.get("drop") is None else r["drop"])
         for c, r in rules.items() if c in det.names.values()))
@@ -723,6 +744,14 @@ def run_pick(detector_file="best.onnx", model_file="pixel_ik_cls.npz", camera="t
     b_godrop = widgets.Button(description='놓는 자세로 가 보기', layout=lay)
     b_auto = widgets.Button(description='자동 분리수거 시작', button_style='danger', layout=widgets.Layout(width='170px', height='38px'))
     b_stop = widgets.Button(description='자동 정지', layout=lay)
+    pmode_w = widgets.ToggleButton(value=False, description='색종이 위치 지정', icon='crosshairs',
+                                   layout=widgets.Layout(width='160px', height='38px'))
+    pu_w = widgets.IntSlider(value=320, min=0, max=639, description='u (가로)', layout=widgets.Layout(width='420px'))
+    pv_w = widgets.IntSlider(value=80, min=0, max=479, description='v (세로)', layout=widgets.Layout(width='420px'))
+    b_setpix = widgets.Button(description='여기 = 이 색종이 위치', button_style='success', layout=widgets.Layout(width='170px', height='38px'))
+    pix_box = widgets.VBox([widgets.HBox([pu_w, pv_w]), widgets.HBox([b_setpix,
+                            widgets.HTML("목록에서 색종이를 고르고 십자를 그 색종이 <b>가운데</b>에 맞춘 뒤 저장 (화면 클릭도 가능)")])],
+                           layout=widgets.Layout(display='none'))
     info = widgets.HTML()
     status = widgets.HTML()
     st = {"exit": False, "busy": False, "dets": [], "target": None, "click": None, "fps": 0.0,
@@ -883,8 +912,8 @@ def run_pick(detector_file="best.onnx", model_file="pixel_ik_cls.npz", camera="t
         if st["auto"] or st["busy"]:
             return
         if not papers:
-            status.value = ("<b style='color:red'>PAPERS(색종이 픽셀 위치)를 먼저 설정하세요</b> — 없으면 이미 놓은 물체를 "
-                            "다시 집어요")
+            status.value = ("<b style='color:red'>색종이 화면 위치를 먼저 정하세요</b> ([색종이 위치 지정]) — 없으면 이미 "
+                            "놓은 물체를 다시 집어요")
             return
         missing = sorted({PAPER_LABEL[k] for k in c2p.values() if k not in drops})
         if missing:
@@ -897,11 +926,31 @@ def run_pick(detector_file="best.onnx", model_file="pixel_ik_cls.npz", camera="t
         st["auto"] = False
         status.value += "<br>정지 요청 (지금 동작이 끝나면 멈춰요)"
 
+    def on_pmode(ch):
+        pix_box.layout.display = '' if ch["new"] else 'none'
+        if ch["new"]:
+            k = paper_w.value
+            if k in papers:
+                pu_w.value, pv_w.value = int(papers[k][0]), int(papers[k][1])
+            status.value = "%s 색종이 가운데에 십자를 맞추고 [여기 = 이 색종이 위치]" % PAPER_LABEL[paper_w.value]
+
+    def on_setpix(_):
+        k = paper_w.value
+        papers[k] = (float(pu_w.value), float(pv_w.value))
+        save_paper_pixels(papers, paper_pix_file)
+        status.value = "%s 색종이 위치 저장: (%d, %d) → %s. 다른 색종이도 목록에서 골라 같은 방법으로" % (
+            PAPER_LABEL[k], pu_w.value, pv_w.value, paper_pix_file)
+
+    pmode_w.observe(on_pmode, names="value")
+    paper_w.observe(lambda ch: (setattr(pu_w, "value", int(papers[ch["new"]][0])), setattr(pv_w, "value", int(papers[ch["new"]][1])))
+                    if pmode_w.value and ch["new"] in papers else None, names="value")
+
     b_pick.on_click(lambda _: do_pick(True))
     b_check.on_click(lambda _: do_pick(False))
     b_init.on_click(lambda _: in_background("초기 자세", lambda: "<br>".join("%s: %s" % s for s in picker.go_init())))
     b_release.on_click(lambda _: in_background("놓기", lambda: "그리퍼 열기: %d" % arm.grip(grip_open)))
     b_exit.on_click(lambda _: st.update(exit=True, auto=False))
+    b_setpix.on_click(on_setpix)
     for b, f in ((b_free, on_free), (b_hold, on_hold), (b_savedrop, on_savedrop), (b_godrop, on_godrop), (b_auto, on_auto),
                  (b_stop, on_stop)):
         b.on_click(f)
@@ -911,8 +960,12 @@ def run_pick(detector_file="best.onnx", model_file="pixel_ik_cls.npz", camera="t
         ev = Event(source=img_w, watched_events=['click'])
 
         def on_click(e):
-            st["click"] = (e["relativeX"] * 640 / max(e.get("boundingRectWidth", 640), 1),
-                           e["relativeY"] * 480 / max(e.get("boundingRectHeight", 480), 1))
+            xy = (e["relativeX"] * 640 / max(e.get("boundingRectWidth", 640), 1),
+                  e["relativeY"] * 480 / max(e.get("boundingRectHeight", 480), 1))
+            if pmode_w.value:                                 # 색종이 위치 지정 중이면 십자를 그 자리로
+                pu_w.value, pv_w.value = int(xy[0]), int(xy[1])
+            else:
+                st["click"] = xy
         ev.on_dom_event(on_click)
         hint = "물체 상자를 클릭하거나, '집을 물체'에서 고르세요 (자동 = 범위 안에서 점수 가장 높은 것)"
     except ImportError:
@@ -944,6 +997,9 @@ def run_pick(detector_file="best.onnx", model_file="pixel_ik_cls.npz", camera="t
                 view = frame.copy()
                 draw_reach(view, ik)
                 draw_papers(view, papers, c2p, drops, paper_radius)
+                if pmode_w.value:                             # 색종이 위치 지정 십자
+                    cv.drawMarker(view, (pu_w.value, pv_w.value), (0, 0, 255), cv.MARKER_CROSS, 40, 2)
+                    cv.circle(view, (pu_w.value, pv_w.value), paper_radius, (0, 0, 255), 1)
                 if st["busy"]:                              # 팔이 화면에 들어오므로 인식하지 않음
                     st["dets"], st["target"] = [], None
                     cv.putText(view, "MOVING", (10, 30), cv.FONT_HERSHEY_SIMPLEX, 0.9, (0, 0, 255), 2)
@@ -977,11 +1033,12 @@ def run_pick(detector_file="best.onnx", model_file="pixel_ik_cls.npz", camera="t
               stop=lambda: st.update(exit=True, auto=False), busy=lambda: st["busy"], state=st, arm=arm, ik=ik,
               paper=paper_w, free=lambda: on_free(None), hold=lambda: on_hold(None), savedrop=lambda: on_savedrop(None),
               godrop=lambda: on_godrop(None), auto=lambda: on_auto(None), auto_stop=lambda: on_stop(None),
-              drops=drops)
+              drops=drops, papers=papers, pmode=pmode_w, pu=pu_w, pv=pv_w, setpix=lambda: on_setpix(None))
     display(widgets.VBox([img_w, info, widgets.HBox([want_w, b_pick, b_check]),
                           widgets.HBox([b_init, b_release, b_exit]),
                           widgets.HTML("<b>분리수거</b>: 색종이마다 놓는 자세를 한 번 가르친 뒤 [자동 분리수거 시작]"),
                           widgets.HBox([paper_w, b_free, b_hold, b_savedrop, b_godrop]),
+                          widgets.HBox([pmode_w]), pix_box,
                           widgets.HBox([b_auto, b_stop]), status]))
     status.value = hint
     if init_at_start:                                       # 시작할 때 초기 자세로 (탑뷰를 가리지 않게)
