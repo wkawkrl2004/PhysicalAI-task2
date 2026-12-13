@@ -1,3 +1,4 @@
+import math
 import os
 import sys
 
@@ -134,9 +135,9 @@ def test_sort_helpers(tmp_path):
     papers = {"front": (300, 70), "left": (90, 300), "right": (540, 300)}
     drops = {"front": [1, 2, 3, 4, 5], "left": [5, 4, 3, 2, 1]}    # 비닐·플라스틱 자세만 (종이류 없음)
     assert pk.near_paper((300, 75), papers) == "front" and pk.near_paper((200, 200), papers) is None
-    c = pk.sort_candidates(dets, IK(), pk.CLASS_TO_PAPER, drops, papers)
+    c = pk.sort_candidates(dets, IK(), pk.CLASS_TO_PAPER, drops, papers, order="score")
     assert [x["cls"] for x in c] == ["yakult", "vinyl"]
-    c = pk.sort_candidates(dets, IK(), pk.CLASS_TO_PAPER, drops, papers, skip=[("yakult", 255, 150)])
+    c = pk.sort_candidates(dets, IK(), pk.CLASS_TO_PAPER, drops, papers, skip=[("yakult", 255, 150)], order="score")
     assert [x["cls"] for x in c] == ["vinyl"]
     p = str(tmp_path / "drop.json")
     pk.save_drop_poses({"front": [90.4, 40, 60, 40, 90, 150]}, p)
@@ -285,3 +286,24 @@ def test_rotate_lift_and_cap(tmp_path):
     assert abs(j30[1] - (base[1] + 1)) < 1e-6
     jc, _ = pk.plan_grasp(ik, det, u, v, dict(rule, rotate_max=45), angle=(arm_dir + 80) % 180)
     assert abs(abs(jc[4] - base[4]) - 45) < 1e-6                             # 회전 45도로 제한
+
+
+def test_sort_near_first_and_scene_counts():
+    class IK:
+        u0, v0 = 300.0, 330.0
+
+        def in_range(self, u, v):
+            return 100 <= math.hypot(u - 300, v - 330) <= 260
+    d = lambda c, s, ctr: {"cls": c, "score": s, "center": ctr, "box": (0, 0, 1, 1)}
+    dets = [d("vinyl", 0.95, (300, 100)),        # 거리 230 (멀다, 점수 높음)
+            d("yakult", 0.6, (300, 200)),        # 거리 130 (가깝다)
+            d("carton", 0.8, (450, 250)),        # 거리 ~170
+            d("a4", 0.9, (300, 40)),             # 거리 290 → 경계 밖
+            d("yogurt", 0.9, (540, 300))]        # 오른쪽 색종이 위 → 완료
+    papers = {"right": (540, 300)}
+    drops = {"front": [0] * 5, "left": [0] * 5, "right": [0] * 5}
+    c = pk.sort_candidates(dets, IK(), pk.CLASS_TO_PAPER, drops, papers, half=40)
+    assert [x["cls"] for x in c] == ["yakult", "carton", "vinyl"]           # 가까운 순
+    c2 = pk.sort_candidates(dets, IK(), pk.CLASS_TO_PAPER, drops, papers, half=40, order="score")
+    assert [x["cls"] for x in c2] == ["vinyl", "carton", "yakult"]
+    assert pk.scene_counts(dets, IK(), pk.CLASS_TO_PAPER, papers, half=40) == (1, 1, 3)   # 완료 1, 제외 1, 남음 3

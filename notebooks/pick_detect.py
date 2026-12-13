@@ -675,9 +675,10 @@ def near_paper(center, paper_pixels, radius=45, half=None):
     return None
 
 
-def sort_candidates(dets, ik, class_to_paper, drop_poses, paper_pixels, radius=45, skip=(), half=None):
-    """자동 분리수거에서 집을 물체: 관절 모델 범위 안, 색종이 위가 아님, 놓을 색종이 자세가 있음, 실패 목록 아님.
-    점수 높은 순."""
+def sort_candidates(dets, ik, class_to_paper, drop_poses, paper_pixels, radius=45, skip=(), half=None,
+                    order="near"):
+    """자동 분리수거에서 집을 물체: 관절 모델 범위(경계) 안, 색종이 위가 아님, 놓을 색종이 자세가 있음, 실패 목록 아님.
+    order="near": 회전축에서 가까운 순 (먼 물체를 집다가 앞의 물체를 건드리지 않게), "score": 점수 높은 순."""
     out = []
     for d in dets:
         paper = class_to_paper.get(d["cls"])
@@ -688,7 +689,24 @@ def sort_candidates(dets, ik, class_to_paper, drop_poses, paper_pixels, radius=4
         if any(d["cls"] == c and math.hypot(d["center"][0] - u, d["center"][1] - v) < 30 for c, u, v in skip):
             continue
         out.append(d)
-    return sorted(out, key=lambda d: -d["score"])
+    if order == "score":
+        return sorted(out, key=lambda d: -d["score"])
+    return sorted(out, key=lambda d: (math.hypot(d["center"][0] - ik.u0, d["center"][1] - ik.v0), -d["score"]))
+
+
+def scene_counts(dets, ik, class_to_paper, paper_pixels, radius=45, half=None):
+    """화면 물체 분류: 색종이 위(완료) / 경계 밖(제외) / 경계 안(남음)."""
+    on = out = left = 0
+    for d in dets:
+        if class_to_paper.get(d["cls"]) is None:
+            continue
+        if near_paper(d["center"], paper_pixels, radius, half):
+            on += 1
+        elif not ik.in_range(*d["center"]):
+            out += 1
+        else:
+            left += 1
+    return on, out, left
 
 
 def draw_papers(frame, paper_pixels, class_to_paper, drop_poses, radius=45, side=None, half=None):
@@ -773,8 +791,9 @@ def run_pick(detector_file="best.onnx", model_file="pixel_ik_cls.npz", camera="t
              move_ms=1500, approach_up=15, conf=0.47, hold_after_grasp=True, init_at_start=True, n_vote=5,
              class_rules=None, wrist_sign=1.0, wrist_offset=0.0, aspect_min=1.25,
              class_to_paper=None, paper_pixels=None, drop_file=DROP_FILE, paper_radius=None, auto_settle=1.0,
-             max_picks=6, return_order=("J2up", "J3", "J1", "J2=100", "J4", "J2"), return_lift=30,
-             paper_pix_file=PAPER_PIX_FILE, paper_size_cm=6.0, paper_margin_cm=1.0, drop_lift=30):
+             max_picks=None, return_order=("J2up", "J3", "J1", "J2=100", "J4", "J2"), return_lift=30,
+             paper_pix_file=PAPER_PIX_FILE, paper_size_cm=6.0, paper_margin_cm=1.0, drop_lift=30,
+             pick_order="near", max_tries=2, empty_checks=3):
     import collections
     import ipywidgets as widgets
     from IPython.display import display
@@ -968,17 +987,20 @@ def run_pick(detector_file="best.onnx", model_file="pixel_ik_cls.npz", camera="t
                 st["busy"] = True
                 picker.go_init()
                 st["busy"] = False
-            while st["auto"] and not st["exit"] and done < max_picks:
+            # 경계 안에 집을 물체가 없을 때까지 계속 (max_picks가 숫자면 그만큼만)
+            while st["auto"] and not st["exit"] and (not max_picks or done < max_picks):
                 st["hist"].clear()
                 time.sleep(auto_settle)                         # 팔이 빠진 화면으로 몇 프레임 인식
                 while st["auto"] and len(st["hist"]) < st["hist"].maxlen:
                     time.sleep(0.05)
                 side, half, rad = paper_geom()
-                cands = sort_candidates(st["dets"], ik, c2p, drops, papers, rad, st["skip"], half)
+                cands = sort_candidates(st["dets"], ik, c2p, drops, papers, rad, st["skip"], half, pick_order)
+                on, out, left = scene_counts(st["dets"], ik, c2p, papers, rad, half)
                 if not cands:
-                    empty += 1
-                    status.value = "집을 물체를 찾는 중... (%d/3)" % empty
-                    if empty >= 3:
+                    empty += 1                                  # 인식이 한두 번 놓칠 수 있어서 몇 번 확인하고 끝냄
+                    status.value = "경계 안에 집을 물체 없음 확인 중... (%d/%d) | 색종이 위(완료) %d, 경계 밖(제외) %d" % (
+                        empty, empty_checks, on, out)
+                    if empty >= empty_checks:
                         break
                     continue
                 empty = 0
@@ -994,12 +1016,16 @@ def run_pick(detector_file="best.onnx", model_file="pixel_ik_cls.npz", camera="t
                 key = (tgt["cls"], tgt["center"][0], tgt["center"][1])
                 n_same = sum(1 for c, u, v in st["tried"] if c == key[0] and math.hypot(u - key[1], v - key[2]) < 30)
                 st["tried"].append(key)
-                if n_same >= 1:
+                if max_tries and n_same + 1 >= max_tries:
                     st["skip"].append(key)
-                    msg += "<br><span style='color:orange'>같은 자리를 두 번 집어서 이 물체는 건너뛰어요 (집기 실패?)</span>"
-                status.value = "%d번째 완료<br>%s" % (done, msg)
-            status.value += "<br><b>자동 분리수거 끝: %d개 처리</b> %s" % (
-                done, ", ".join("%s→%s" % (c, PAPER_LABEL.get(k, k)) for c, k in st["done"][-done:]) if done else "")
+                    msg += ("<br><span style='color:orange'>같은 자리를 %d번 집어서 이 물체는 건너뛰어요 (집기 실패?)</span>"
+                            % (n_same + 1))
+                status.value = "%d번째 처리 (남은 물체 약 %d, 색종이 위 %d, 경계 밖 %d)<br>%s" % (
+                    done, max(0, left - 1), on, out, msg)
+            on, out, left = scene_counts(st["dets"], ik, c2p, papers, *paper_geom()[2:0:-1])
+            status.value += ("<br><b>자동 분리수거 끝: %d번 집음</b> %s<br>색종이 위(완료) %d개, 경계 밖(제외) %d개%s" % (
+                done, ", ".join("%s→%s" % (c, PAPER_LABEL.get(k, k)) for c, k in st["done"][-done:]) if done else "",
+                on, out, (", 건너뛴 물체 %d개" % len(st["skip"])) if st["skip"] else ""))
         except Exception as e:
             status.value = "<b style='color:red'>자동 분리수거 오류: %s</b>" % e
         finally:
