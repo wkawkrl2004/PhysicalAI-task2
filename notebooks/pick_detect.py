@@ -182,6 +182,7 @@ class Arm:
     def __init__(self, grip_open=30, move_ms=1500, approach_up=15, lift_pose=(90, 90, 90, 90)):
         self.grip_open, self.move_ms, self.approach_up = grip_open, move_ms, approach_up
         self.lift_pose = list(lift_pose)
+        self.last = None                            # 마지막으로 보낸 자세 (초기 자세로 단계별 복귀할 때 사용)
         try:
             from Arm_Lib import Arm_Device
             self.dev = Arm_Device()
@@ -193,6 +194,7 @@ class Arm:
     def write(self, joints, ms=None):
         ms = int(ms or self.move_ms)
         j = [int(round(x)) for x in joints]
+        self.last = list(j)
         if self.dev is not None:
             self.dev.Arm_serial_set_torque(1)
             self.dev.Arm_serial_servo_write6_array(j, ms)
@@ -224,11 +226,22 @@ class Arm:
         if self.dev is not None:
             self.dev.Arm_serial_servo_write(6, int(value), int(ms))
             time.sleep(ms / 1000.0 + 0.1)
+        if self.last is not None:
+            self.last[5] = int(value)
         return int(value)
 
     def torque(self, on):
         if self.dev is not None:
             self.dev.Arm_serial_set_torque(1 if on else 0)
+        if not on:
+            self.last = None                    # 손으로 움직일 수 있으니 마지막 자세는 더 이상 모름
+
+    def current(self):
+        """지금 자세 [J1..J6]: 마지막으로 보낸 값, 모르면 읽기. 둘 다 안 되면 None."""
+        if getattr(self, "last", None) is not None:
+            return list(self.last)
+        j = self.read()
+        return None if any(x is None for x in j) else [float(x) for x in j]
 
     def read(self, tries=3):
         """관절 6개 읽기 (못 읽으면 몇 번 더). 팔이 없으면 None 6개."""
@@ -376,15 +389,35 @@ class Picker:
     오는 길: 집기 → 살짝 들어 올리기 (접근 높이) → 바로 초기 자세
     """
 
-    def __init__(self, arm, init_pose, via_pose, grip_close, hold_after_grasp=True):
+    STAGES = {"J3J4": (2, 3, 4), "J1": (0,), "J2": (1,)}   # 단계 이름 → 그 단계에서 맞추는 관절 (J5는 접을 때 같이)
+
+    def __init__(self, arm, init_pose, via_pose, grip_close, hold_after_grasp=True, return_order=("J3J4", "J1", "J2")):
         self.arm, self.init = arm, list(init_pose)
+        self.return_order = tuple(return_order or ())
         self.via = list(via_pose) if via_pose else None
         self.grip_close, self.hold = grip_close, hold_after_grasp
         self.at_init = False
 
     def go_init(self, grip=None):
+        """초기 자세로. 관절을 한꺼번에 움직이면 가는 도중 팔이 위로 똑바로 서서 탑뷰 카메라에 닿을 수 있어서,
+        return_order 순서대로 나눠 움직인다 (기본: 팔꿈치·손목 접기 → 몸통 회전 → 어깨 뒤로)."""
         g = self.init[5] if grip is None else grip
-        steps = [("초기 자세", self.arm.write(self.init[:5] + [g]))]
+        cur = getattr(self.arm, "current", lambda: None)()
+        steps = []
+        if cur is not None and self.return_order:
+            pose = list(cur[:5]) + [g]
+            ms = max(400, int(self.arm.move_ms * 0.7))
+            for name in self.return_order:
+                idx = self.STAGES.get(name, ())
+                if all(abs(pose[i] - self.init[i]) < 2 for i in idx):
+                    continue
+                for i in idx:
+                    pose[i] = self.init[i]
+                steps.append(("초기 자세로: %s" % name, self.arm.write(pose, ms)))
+            if steps and all(abs(a - b) < 1 for a, b in zip(pose[:5], self.init[:5])):
+                self.at_init = True
+                return steps
+        steps.append(("초기 자세", self.arm.write(self.init[:5] + [g])))
         self.at_init = True
         return steps
 
@@ -615,7 +648,7 @@ def run_pick(detector_file="best.onnx", model_file="pixel_ik_cls.npz", camera="t
              move_ms=1500, approach_up=15, conf=0.47, hold_after_grasp=True, init_at_start=True, n_vote=5,
              class_rules=None, wrist_sign=1.0, wrist_offset=0.0, aspect_min=1.25,
              class_to_paper=None, paper_pixels=None, drop_file=DROP_FILE, paper_radius=45, auto_settle=1.0,
-             max_picks=6):
+             max_picks=6, return_order=("J3J4", "J1", "J2")):
     import collections
     import ipywidgets as widgets
     from IPython.display import display
@@ -628,7 +661,7 @@ def run_pick(detector_file="best.onnx", model_file="pixel_ik_cls.npz", camera="t
         if miss:
             print("※ 시연이 없어 %s 자세로 잡는 클래스: %s" % (ik.base_class, ", ".join(miss)))
     arm = Arm(grip_open, move_ms, approach_up)
-    picker = Picker(arm, init_pose, via_pose, grip_close, hold_after_grasp)
+    picker = Picker(arm, init_pose, via_pose, grip_close, hold_after_grasp, return_order)
     rules = dict(CLASS_RULES, **(class_rules or {}))
     c2p = dict(CLASS_TO_PAPER, **(class_to_paper or {}))
     papers = dict(paper_pixels or {})

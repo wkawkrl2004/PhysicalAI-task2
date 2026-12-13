@@ -149,3 +149,29 @@ def test_picker_drop_carries_higher():
     names = [s[0] for s in steps]
     assert names.index("들고 옮길 높이") == names.index("살짝 들어 올리기") + 1
     assert steps[names.index("들고 옮길 높이")][1][1] == 80          # 50 + 15 + 15
+
+
+def test_go_init_staged_avoids_upright():
+    class A(FakeArm):
+        last = None
+
+        def current(self):
+            return list(self.last) if self.last else None
+
+        def write(self, j, ms=None):
+            j = super().write(j, ms)
+            self.last = list(j)
+            return j
+    arm = A()
+    arm.last = [40, 40, 60, 40, 90, 150]                     # 색종이 위 같은 앞으로 뻗은 자세
+    p = pk.Picker(arm, [90, 150, 0, 0, 90, 30], None, None)
+    steps = p.go_init()
+    poses = [s[1] for s in steps]
+    assert [s[0] for s in steps] == ["초기 자세로: J3J4", "초기 자세로: J1", "초기 자세로: J2"]
+    assert poses[0] == [40, 40, 0, 0, 90, 30]                # 먼저 팔꿈치·손목 접기 (어깨·몸통 그대로)
+    assert poses[1] == [90, 40, 0, 0, 90, 30] and poses[-1] == [90, 150, 0, 0, 90, 30]
+    for q in poses:                                          # 가는 동안 팔이 곧게 펴진 채 어깨가 세워지지 않음
+        assert not (q[1] > 60 and q[2] > 45)
+    assert p.go_init()[-1][0] == "초기 자세"                  # 이미 초기 자세면 한 번만
+    p2 = pk.Picker(A(), [90, 150, 0, 0, 90, 30], None, None, return_order=[])
+    assert [s[0] for s in p2.go_init()] == ["초기 자세"]
