@@ -81,7 +81,7 @@ def test_plan_grasp_by_class(tmp_path):
     det = {"cls": "carton", "center": (u, v), "long_axis": (pk.arm_direction(ik, u, v) + 40) % 180, "aspect": 2.0}
     j, notes = pk.plan_grasp(ik, det, u, v, pk.CLASS_RULES["carton"])
     assert abs(j[4] - (base[4] + 40)) < 1e-6 or abs(j[4] - (base[4] + 40 - 180)) < 1e-6
-    assert j[5] == min(180, base[5] + 10) and len(notes) == 2
+    assert j[5] == min(180, base[5] + 10) and len(notes) == 3           # 손목, 회전 들기, 그리퍼
     j2, _ = pk.plan_grasp(ik, dict(det, aspect=1.05), u, v, pk.CLASS_RULES["carton"])   # 정사각형 → 손목 그대로
     assert j2[4] == base[4]
     j3, _ = pk.plan_grasp(ik, dict(det, cls="yogurt"), u, v, pk.CLASS_RULES["yogurt"])  # 요거트(원형)는 회전 안 함
@@ -265,3 +265,22 @@ def test_return_from_straight_elbow_drop_pose():
     assert steps[0] == ("초기 자세로: 어깨 들기", [25, 75, 90, 83, 89, 30])   # 펴진 팔은 75까지만
     for _, q in steps:
         assert not (q[1] >= 85 and q[2] >= 60)                # 어깨 세운 채 팔 펴진 자세 없음
+
+
+def test_rotate_lift_and_cap(tmp_path):
+    U, J = synth()
+    m = pt.PixelIKModel.train(U, J, mlp_kw=dict(epochs=200, patience=100), verbose=False)
+    ik = pk.PixelIK(m.save(str(tmp_path / "m.npz")))
+    u, v = U[0]
+    base, _, _ = ik.predict(u, v)
+    arm_dir = pk.arm_direction(ik, u, v)
+    det = {"cls": "vinyl", "center": (u, v), "aspect": 2.0}
+    rule = pk.CLASS_RULES["vinyl"]
+    j0, _ = pk.plan_grasp(ik, det, u, v, rule, angle=arm_dir)               # 팔 방향과 나란함 → 회전·들기 없음
+    assert abs(j0[1] - base[1]) < 1e-6 and abs(j0[4] - base[4]) < 1e-6
+    j90, notes = pk.plan_grasp(ik, det, u, v, rule, angle=(arm_dir + 90) % 180)   # 90도 → J2 +4
+    assert abs(j90[1] - (base[1] + 4)) < 1e-6 and any("J2 +4.0" in n for n in notes)
+    j30, _ = pk.plan_grasp(ik, det, u, v, rule, angle=(arm_dir + 30) % 180)       # 30도 → +2
+    assert abs(j30[1] - (base[1] + 2)) < 1e-6
+    jc, _ = pk.plan_grasp(ik, det, u, v, dict(rule, rotate_max=45), angle=(arm_dir + 80) % 180)
+    assert abs(abs(jc[4] - base[4]) - 45) < 1e-6                             # 회전 45도로 제한

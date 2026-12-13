@@ -501,14 +501,16 @@ class Picker:
 #   extra_close: 모델이 예측한 그리퍼 닫힘 값(J6)에 더 닫을 양 (물체에 닿으면 서보가 멈추고 힘을 유지)
 #   drop: 집은 뒤 버릴 곳. None = 잡은 채 초기 자세에서 대기, (u, v) = 탑뷰 픽셀 (예: 색종이 위치),
 #         [J1, J2, J3, J4, J5] = 직접 잰 관절값
+#   rotate_lift: 손목을 90도 돌릴 때 어깨(J2)를 들어 올릴 각도 (돌린 만큼 비례). 손목을 돌리면 비스듬한 그리퍼의
+#                한쪽 손가락이 내려가 바닥에 박혀서 그만큼 높임. rotate_max: 손목 회전 최대 각도 (None = 90)
 #   offset: 모델이 예측한 집는 자세에 더할 각도 {"J2": -3, ...} — 늘 조금 높게/낮게 잡으면 여기서 보정
 #           (J2를 줄이면 팔이 앞·아래로 숙여져 그리퍼 끝이 내려감. 약 3도 ≈ 1 cm)
 CLASS_RULES = {
-    "carton": dict(rotate=True, extra_close=10, drop=None),    # 우유곽: 눕혀 있으면 좁은 쪽을 쥐게 손목 회전
-    "yakult": dict(rotate=True, extra_close=8, drop=None),     # 요구르트병: 눕혀 있으면 손목 회전
+    "carton": dict(rotate=True, extra_close=10, drop=None, rotate_lift=4),   # 우유곽: 눕혀 있으면 좁은 쪽을 쥐게 손목 회전
+    "yakult": dict(rotate=True, extra_close=8, drop=None, rotate_lift=4),    # 요구르트병: 눕혀 있으면 손목 회전
     "yogurt": dict(rotate=False, extra_close=20, drop=None),   # 요거트(컵): 원형이라 회전 안 함. 속이 비어 찌그러지며
                                                                #   빠지므로 더 세게 닫음
-    "vinyl": dict(rotate=True, extra_close=5, drop=None),      # 비닐: 가로/세로에 따라 잡히는 게 달라 손목 회전
+    "vinyl": dict(rotate=True, extra_close=5, drop=None, rotate_lift=4),     # 비닐: 가로/세로에 따라 잡히는 게 달라 손목 회전
     "a4": dict(rotate=False, extra_close=5, drop=None, offset={"J2": -3}),   # 종이: 얇아서 1 cm 높으면 못 잡음 → 조금 더 내림
 }
 DEFAULT_RULE = dict(rotate=False, extra_close=5, drop=None)
@@ -560,9 +562,22 @@ def plan_grasp(ik, det, u, v, rule, angle=None, wrist_sign=1.0, wrist_offset=0.0
     angle = det.get("long_axis") if angle is None else angle
     if rule.get("rotate") and angle is not None:
         if det.get("aspect", 1.0) >= aspect_min:
-            j5, delta = wrist_j5(j[4], angle, u, v, ik, wrist_sign, wrist_offset)
-            notes.append("손목 J5 %d→%d (물체 %.0f°, 팔 방향과 %+.0f°)" % (round(j[4]), round(j5), angle, delta))
+            base5 = j[4]
+            j5, delta = wrist_j5(base5, angle, u, v, ik, wrist_sign, wrist_offset)
+            cap = rule.get("rotate_max")                     # 손목을 너무 크게 돌리지 않게
+            if cap is not None and abs(delta) > cap:
+                delta = math.copysign(cap, delta)
+                j5 = float(np.clip(base5 + wrist_sign * delta, 0, 180))
+            notes.append("손목 J5 %d→%d (물체 %.0f°, 팔 방향과 %+.0f°)" % (round(base5), round(j5), angle, delta))
             j[4] = j5
+            # 그리퍼가 비스듬히 내려가서, 손목을 돌리면 한쪽 손가락이 아래로 내려가 바닥에 박힘 →
+            # 돌린 만큼 어깨(J2)를 들어 그리퍼를 조금 높임 (90도 돌리면 rotate_lift도, 안 돌리면 0)
+            rl = rule.get("rotate_lift", 0)
+            if rl:
+                up = rl * abs(math.sin(math.radians(delta)))
+                if up >= 0.5:
+                    j[1] = float(np.clip(j[1] + up, *JOINT_LIMITS[1]))
+                    notes.append("손목 회전으로 J2 +%.1f (바닥 안 닿게)" % up)
         else:
             notes.append("거의 정사각형(%.2f)이라 손목 그대로" % det.get("aspect", 1.0))
     off = rule.get("offset") or {}
