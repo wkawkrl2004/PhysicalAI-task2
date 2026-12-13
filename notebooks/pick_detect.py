@@ -510,7 +510,8 @@ class Picker:
 #   offset: 모델이 예측한 집는 자세에 더할 각도 {"J2": -3, ...} — 늘 조금 높게/낮게 잡으면 여기서 보정
 #           (J2를 줄이면 팔이 앞·아래로 숙여져 그리퍼 끝이 내려감. 약 3도 ≈ 1 cm)
 CLASS_RULES = {
-    "carton": dict(rotate=True, extra_close=10, drop=None, rotate_lift=2),   # 우유곽: 눕혀 있으면 좁은 쪽을 쥐게 손목 회전
+    "carton": dict(rotate=True, extra_close=20, drop=None, rotate_lift=2),   # 우유곽: 눕혀 있으면 좁은 쪽을 쥐게 손목 회전.
+                                                                             #   모서리를 잡으면 미끄러져서 더 세게 닫음
     "yakult": dict(rotate=True, extra_close=8, drop=None, rotate_lift=2),    # 요구르트병: 눕혀 있으면 손목 회전
     "yogurt": dict(rotate=False, extra_close=20, drop=None),   # 요거트(컵): 원형이라 회전 안 함. 속이 비어 찌그러지며
                                                                #   빠지므로 더 세게 닫음

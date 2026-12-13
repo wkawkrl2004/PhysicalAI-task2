@@ -82,7 +82,7 @@ def test_plan_grasp_by_class(tmp_path):
     det = {"cls": "carton", "center": (u, v), "long_axis": (pk.arm_direction(ik, u, v) + 40) % 180, "aspect": 2.0}
     j, notes = pk.plan_grasp(ik, det, u, v, pk.CLASS_RULES["carton"])
     assert abs(j[4] - (base[4] + 40)) < 1e-6 or abs(j[4] - (base[4] + 40 - 180)) < 1e-6
-    assert j[5] == min(180, base[5] + 10) and len(notes) == 3           # 손목, 회전 들기, 그리퍼
+    assert j[5] == min(180, base[5] + 20) and len(notes) == 3           # 손목, 회전 들기, 그리퍼 (+20)
     j2, _ = pk.plan_grasp(ik, dict(det, aspect=1.05), u, v, pk.CLASS_RULES["carton"])   # 정사각형 → 손목 그대로
     assert j2[4] == base[4]
     j3, _ = pk.plan_grasp(ik, dict(det, cls="yogurt"), u, v, pk.CLASS_RULES["yogurt"])  # 요거트(원형)는 회전 안 함
