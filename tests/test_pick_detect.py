@@ -307,3 +307,20 @@ def test_sort_near_first_and_scene_counts():
     c2 = pk.sort_candidates(dets, IK(), pk.CLASS_TO_PAPER, drops, papers, half=40, order="score")
     assert [x["cls"] for x in c2] == ["vinyl", "carton", "yakult"]
     assert pk.scene_counts(dets, IK(), pk.CLASS_TO_PAPER, papers, half=40) == (1, 1, 3)   # 완료 1, 제외 1, 남음 3
+
+
+def test_failed_objects_go_last_then_give_up():
+    class IK:
+        u0, v0 = 300.0, 330.0
+
+        def in_range(self, u, v):
+            return True
+    d = lambda c, ctr: {"cls": c, "score": 0.9, "center": ctr, "box": (0, 0, 1, 1)}
+    dets = [d("yakult", (300, 200)), d("carton", (450, 250)), d("vinyl", (300, 100))]   # 가까운 순: yakult, carton, vinyl
+    drops = {"front": [0] * 5, "left": [0] * 5, "right": [0] * 5}
+    f = lambda tried: [x["cls"] for x in pk.sort_candidates(dets, IK(), pk.CLASS_TO_PAPER, drops, {}, tried=tried,
+                                                            max_tries=2, give_up=4)]
+    assert f([]) == ["yakult", "carton", "vinyl"]
+    assert f([("yakult", 302, 201)]) == ["yakult", "carton", "vinyl"]        # 1번 실패: 그대로
+    assert f([("yakult", 302, 201)] * 2) == ["carton", "vinyl", "yakult"]    # 2번: 맨 뒤로 (남은 게 없으면 다시)
+    assert f([("yakult", 302, 201)] * 4) == ["carton", "vinyl"]              # 4번: 포기
