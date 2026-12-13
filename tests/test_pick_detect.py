@@ -211,3 +211,14 @@ def test_paper_pixels_file(tmp_path):
     pk.save_paper_pixels({"front": (300.4, 70), "left": None, "right": (540, 300)}, p)
     assert pk.load_paper_pixels(p) == {"front": (300.0, 70.0), "right": (540.0, 300.0)}
     assert pk.load_paper_pixels(str(tmp_path / "none.json")) == {}
+
+
+def test_paper_size_from_layout():
+    papers = {"left": (50, 270), "right": (510, 270)}             # 460 px / 46 cm = 10 px/cm
+    assert abs(pk.paper_px_per_cm(papers) - 10.0) < 1e-6
+    papers["front"] = (280, 270 - 230)                            # 정면: 좌우 중앙에서 23 cm 앞 → 대각 32.5 cm
+    assert abs(pk.paper_px_per_cm(papers) - 10.0) < 0.05
+    assert pk.paper_px_per_cm({"left": (0, 0)}) is None
+    half = (6 / 2 + 1) * 10                                       # 6 cm 색종이 + 여유 1 cm → 반폭 40 px
+    assert pk.near_paper((50 + 39, 270 - 39), papers, half=half) == "left"     # 정사각형 모서리 근처도 '놓음'
+    assert pk.near_paper((50 + 45, 270), papers, half=half) is None

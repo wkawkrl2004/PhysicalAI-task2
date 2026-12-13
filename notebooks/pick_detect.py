@@ -601,15 +601,33 @@ def save_paper_pixels(papers, path=PAPER_PIX_FILE):
         json.dump({k: [int(round(v[0])), int(round(v[1]))] for k, v in papers.items() if v}, f, indent=1)
 
 
-def near_paper(center, paper_pixels, radius=45):
-    """물체 중심이 색종이 픽셀 위치 radius 안이면 그 색종이 이름 (이미 놓은 물체)."""
+# 과제 배치 (top_calib.task_points와 같음): 정면 색종이 (30, 0) cm, 왼쪽 (7, +23), 오른쪽 (7, -23)
+PAPER_DIST_CM = {("left", "right"): 46.0, ("front", "left"): 32.53, ("front", "right"): 32.53}
+
+
+def paper_px_per_cm(paper_pixels):
+    """색종이 사이 화면 거리 ÷ 실제 거리 = 1 cm가 몇 픽셀인지 (색종이가 2장 이상 지정돼 있어야). 없으면 None."""
+    vals = []
+    for (a, b), cm in PAPER_DIST_CM.items():
+        pa, pb = (paper_pixels or {}).get(a), (paper_pixels or {}).get(b)
+        if pa is not None and pb is not None:
+            vals.append(math.hypot(pa[0] - pb[0], pa[1] - pb[1]) / cm)
+    return float(np.mean(vals)) if vals else None
+
+
+def near_paper(center, paper_pixels, radius=45, half=None):
+    """물체 중심이 색종이 위면 그 색종이 이름 (이미 놓은 물체).
+    half(픽셀)가 있으면 색종이 정사각형(중심 ± half) 안인지, 없으면 반지름 radius 원 안인지로 본다."""
     for k, p in (paper_pixels or {}).items():
-        if p is not None and math.hypot(center[0] - p[0], center[1] - p[1]) <= radius:
+        if p is None:
+            continue
+        du, dv = abs(center[0] - p[0]), abs(center[1] - p[1])
+        if (du <= half and dv <= half) if half else math.hypot(du, dv) <= radius:
             return k
     return None
 
 
-def sort_candidates(dets, ik, class_to_paper, drop_poses, paper_pixels, radius=45, skip=()):
+def sort_candidates(dets, ik, class_to_paper, drop_poses, paper_pixels, radius=45, skip=(), half=None):
     """자동 분리수거에서 집을 물체: 관절 모델 범위 안, 색종이 위가 아님, 놓을 색종이 자세가 있음, 실패 목록 아님.
     점수 높은 순."""
     out = []
@@ -617,7 +635,7 @@ def sort_candidates(dets, ik, class_to_paper, drop_poses, paper_pixels, radius=4
         paper = class_to_paper.get(d["cls"])
         if paper is None or paper not in drop_poses or not ik.in_range(*d["center"]):
             continue
-        if near_paper(d["center"], paper_pixels, radius):
+        if near_paper(d["center"], paper_pixels, radius, half):
             continue
         if any(d["cls"] == c and math.hypot(d["center"][0] - u, d["center"][1] - v) < 30 for c, u, v in skip):
             continue
@@ -625,12 +643,27 @@ def sort_candidates(dets, ik, class_to_paper, drop_poses, paper_pixels, radius=4
     return sorted(out, key=lambda d: -d["score"])
 
 
-def draw_papers(frame, paper_pixels, class_to_paper, drop_poses, radius=45):
+def draw_papers(frame, paper_pixels, class_to_paper, drop_poses, radius=45, side=None, half=None):
+    """색종이: side(픽셀)가 있으면 실제 크기 정사각형 + '놓인 것으로 보는 범위'(half) 점선, 없으면 반지름 radius 원."""
     for k, p in (paper_pixels or {}).items():
         if p is None:
             continue
         col = (0, 200, 0) if k in drop_poses else (0, 140, 255)
-        cv.circle(frame, (int(p[0]), int(p[1])), radius, col, 2)
+        c = (int(p[0]), int(p[1]))
+        if side:
+            h = side / 2.0
+            cv.rectangle(frame, (int(p[0] - h), int(p[1] - h)), (int(p[0] + h), int(p[1] + h)), col, 2)
+            if half and half > h:
+                for x0, y0, x1, y1 in ((-half, -half, half, -half), (half, -half, half, half),
+                                       (half, half, -half, half), (-half, half, -half, -half)):
+                    n = max(2, int(math.hypot(x1 - x0, y1 - y0) / 6))
+                    for t in range(0, n, 2):
+                        a0, a1 = t / n, min(1.0, (t + 1) / n)
+                        cv.line(frame, (int(p[0] + x0 + (x1 - x0) * a0), int(p[1] + y0 + (y1 - y0) * a0)),
+                                (int(p[0] + x0 + (x1 - x0) * a1), int(p[1] + y0 + (y1 - y0) * a1)), col, 1)
+            radius = int(max(h, half or 0))
+        else:
+            cv.circle(frame, c, radius, col, 2)
         names = ",".join(c for c, v in class_to_paper.items() if v == k)
         t = "%s: %s%s" % (k, names, "" if k in drop_poses else " (no pose)")
         cv.putText(frame, t, (int(p[0]) - radius, int(p[1]) + radius + 16), cv.FONT_HERSHEY_SIMPLEX, 0.45, (0, 0, 0), 3)
@@ -691,9 +724,9 @@ def run_pick(detector_file="best.onnx", model_file="pixel_ik_cls.npz", camera="t
              init_pose=(90, 150, 0, 0, 90, 30), via_pose=None, grip_open=30, grip_close=None,
              move_ms=1500, approach_up=15, conf=0.47, hold_after_grasp=True, init_at_start=True, n_vote=5,
              class_rules=None, wrist_sign=1.0, wrist_offset=0.0, aspect_min=1.25,
-             class_to_paper=None, paper_pixels=None, drop_file=DROP_FILE, paper_radius=45, auto_settle=1.0,
+             class_to_paper=None, paper_pixels=None, drop_file=DROP_FILE, paper_radius=None, auto_settle=1.0,
              max_picks=6, return_order=("J2up", "J3", "J1", "J2=100", "J4", "J2"), return_lift=30,
-             paper_pix_file=PAPER_PIX_FILE):
+             paper_pix_file=PAPER_PIX_FILE, paper_size_cm=6.0, paper_margin_cm=1.0):
     import collections
     import ipywidgets as widgets
     from IPython.display import display
@@ -715,6 +748,20 @@ def run_pick(detector_file="best.onnx", model_file="pixel_ik_cls.npz", camera="t
         papers.update(saved)
         print("색종이 픽셀 위치 (%s): %s" % (paper_pix_file, {k: tuple(map(int, v)) for k, v in saved.items()}))
     drops = load_drop_poses(drop_file)
+
+    def paper_geom():
+        """(색종이 한 변 px, '놓인 것' 판정 반폭 px, 원 반지름 px). 크기는 색종이 사이 거리로 계산 (2장 이상 지정 시).
+        paper_radius를 직접 주면 원으로만 판정."""
+        if paper_radius:
+            return None, None, paper_radius
+        s_ = paper_px_per_cm(papers)
+        if s_ is None:
+            return None, None, 45
+        return paper_size_cm * s_, (paper_size_cm / 2.0 + paper_margin_cm) * s_, 45
+
+    sz = paper_px_per_cm(papers)
+    if sz:
+        print("색종이 크기: 1 cm = %.1f px → %.0f cm 정사각형 = %.0f px (색종이 사이 거리로 계산)" % (sz, paper_size_cm, sz * paper_size_cm))
     print("분리수거:", "; ".join("%s → %s 색종이%s" % (c, PAPER_LABEL.get(k, k), "" if k in drops else " (놓는 자세 없음)")
                               for c, k in c2p.items() if c in det.names.values()))
     if not papers:
@@ -877,7 +924,8 @@ def run_pick(detector_file="best.onnx", model_file="pixel_ik_cls.npz", camera="t
                 time.sleep(auto_settle)                         # 팔이 빠진 화면으로 몇 프레임 인식
                 while st["auto"] and len(st["hist"]) < st["hist"].maxlen:
                     time.sleep(0.05)
-                cands = sort_candidates(st["dets"], ik, c2p, drops, papers, paper_radius, st["skip"])
+                side, half, rad = paper_geom()
+                cands = sort_candidates(st["dets"], ik, c2p, drops, papers, rad, st["skip"], half)
                 if not cands:
                     empty += 1
                     status.value = "집을 물체를 찾는 중... (%d/3)" % empty
@@ -938,8 +986,11 @@ def run_pick(detector_file="best.onnx", model_file="pixel_ik_cls.npz", camera="t
         k = paper_w.value
         papers[k] = (float(pu_w.value), float(pv_w.value))
         save_paper_pixels(papers, paper_pix_file)
-        status.value = "%s 색종이 위치 저장: (%d, %d) → %s. 다른 색종이도 목록에서 골라 같은 방법으로" % (
-            PAPER_LABEL[k], pu_w.value, pv_w.value, paper_pix_file)
+        s_ = paper_px_per_cm(papers)
+        status.value = "%s 색종이 위치 저장: (%d, %d) → %s. 다른 색종이도 목록에서 골라 같은 방법으로%s" % (
+            PAPER_LABEL[k], pu_w.value, pv_w.value, paper_pix_file,
+            ("<br>크기 계산: 1 cm = %.1f px, 색종이 %.0f cm = %.0f px" % (s_, paper_size_cm, s_ * paper_size_cm)) if s_ else
+            "<br>(색종이를 2장 이상 지정하면 크기를 계산해 정사각형으로 보여 줘요)")
 
     pmode_w.observe(on_pmode, names="value")
     paper_w.observe(lambda ch: (setattr(pu_w, "value", int(papers[ch["new"]][0])), setattr(pv_w, "value", int(papers[ch["new"]][1])))
@@ -996,10 +1047,13 @@ def run_pick(detector_file="best.onnx", model_file="pixel_ik_cls.npz", camera="t
                     continue
                 view = frame.copy()
                 draw_reach(view, ik)
-                draw_papers(view, papers, c2p, drops, paper_radius)
-                if pmode_w.value:                             # 색종이 위치 지정 십자
+                side, half, rad = paper_geom()
+                draw_papers(view, papers, c2p, drops, rad, side, half)
+                if pmode_w.value:                             # 색종이 위치 지정 십자 (+ 크기를 알면 색종이 정사각형)
                     cv.drawMarker(view, (pu_w.value, pv_w.value), (0, 0, 255), cv.MARKER_CROSS, 40, 2)
-                    cv.circle(view, (pu_w.value, pv_w.value), paper_radius, (0, 0, 255), 1)
+                    if side:
+                        h = int(side / 2)
+                        cv.rectangle(view, (pu_w.value - h, pv_w.value - h), (pu_w.value + h, pv_w.value + h), (0, 0, 255), 1)
                 if st["busy"]:                              # 팔이 화면에 들어오므로 인식하지 않음
                     st["dets"], st["target"] = [], None
                     cv.putText(view, "MOVING", (10, 30), cv.FONT_HERSHEY_SIMPLEX, 0.9, (0, 0, 255), 2)
