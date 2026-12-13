@@ -56,7 +56,7 @@ def test_vote_and_order():
     order = p.pick_order()
     assert [o["cls"] for o in order] == sorted([o["cls"] for o in order], key=lambda c: {"carton": 0, "yogurt": 1, "vinyl": 2}[c])
     assert abs(order[0]["x"] - 15) < 1 and abs(order[0]["y"] + 8) < 1   # 가장 가까운 우유곽
-    assert order[0]["drop_to"] == "paper_front"
+    assert order[0]["drop_to"] == "paper_right"         # 종이류(우유곽) → 오른쪽 색종이
 
 
 def test_class_flicker_voted():

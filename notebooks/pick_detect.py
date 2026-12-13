@@ -504,9 +504,9 @@ def drop_joints(ik, drop, approach_up=15):
 
 
 # 분리수거: 클래스 → 분류 → 색종이 (top_perception.py와 같은 규칙)
-CLASS_TO_PAPER = {"a4": "front", "carton": "front",        # 종이류 → 정면 색종이
-                  "vinyl": "left",                          # 비닐 → 왼쪽 색종이
-                  "yakult": "right", "yogurt": "right"}     # 플라스틱 → 오른쪽 색종이
+CLASS_TO_PAPER = {"vinyl": "front",                         # 비닐 → 정면 색종이
+                  "yakult": "left", "yogurt": "left",       # 플라스틱 → 왼쪽 색종이
+                  "a4": "right", "carton": "right"}         # 종이류 → 오른쪽 색종이
 PAPER_LABEL = {"front": "정면", "left": "왼쪽", "right": "오른쪽"}
 DROP_FILE = "drop_poses.json"
 
@@ -657,6 +657,7 @@ def run_pick(detector_file="best.onnx", model_file="pixel_ik_cls.npz", camera="t
     paper_w = widgets.Dropdown(options=[("%s 색종이" % PAPER_LABEL[k], k) for k in ("front", "left", "right")],
                                description='색종이', layout=widgets.Layout(width='240px'))
     b_free = widgets.Button(description='토크 끄기 (자세 잡기)', button_style='warning', layout=lay)
+    b_hold = widgets.Button(description='토크 켜기', layout=lay)
     b_savedrop = widgets.Button(description='지금 자세 = 놓는 자세', button_style='success', layout=lay)
     b_godrop = widgets.Button(description='놓는 자세로 가 보기', layout=lay)
     b_auto = widgets.Button(description='자동 분리수거 시작', button_style='danger', layout=widgets.Layout(width='170px', height='38px'))
@@ -738,6 +739,10 @@ def run_pick(detector_file="best.onnx", model_file="pixel_ik_cls.npz", camera="t
         arm.torque(False)
         status.value = ("<b style='color:orange'>토크 꺼짐</b>: 팔을 손으로 받치고 %s 색종이 위, 물체를 놓을 높이로 맞춘 뒤 "
                         "[지금 자세 = 놓는 자세]" % PAPER_LABEL[paper_w.value])
+
+    def on_hold(_):
+        arm.torque(True)
+        status.value = "토크 켜짐 (저장하지 않음)"
 
     def on_savedrop(_):
         j = arm.read()
@@ -825,7 +830,7 @@ def run_pick(detector_file="best.onnx", model_file="pixel_ik_cls.npz", camera="t
     b_init.on_click(lambda _: in_background("초기 자세", lambda: "<br>".join("%s: %s" % s for s in picker.go_init())))
     b_release.on_click(lambda _: in_background("놓기", lambda: "그리퍼 열기: %d" % arm.grip(grip_open)))
     b_exit.on_click(lambda _: st.update(exit=True, auto=False))
-    for b, f in ((b_free, on_free), (b_savedrop, on_savedrop), (b_godrop, on_godrop), (b_auto, on_auto),
+    for b, f in ((b_free, on_free), (b_hold, on_hold), (b_savedrop, on_savedrop), (b_godrop, on_godrop), (b_auto, on_auto),
                  (b_stop, on_stop)):
         b.on_click(f)
 
@@ -898,13 +903,13 @@ def run_pick(detector_file="best.onnx", model_file="pixel_ik_cls.npz", camera="t
     UI.update(img=img_w, info=info, status=status, want=want_w, rules=rules, pick=lambda: do_pick(True),
               check=lambda: do_pick(False), init=lambda: b_init.click(), release=lambda: b_release.click(),
               stop=lambda: st.update(exit=True, auto=False), busy=lambda: st["busy"], state=st, arm=arm, ik=ik,
-              paper=paper_w, free=lambda: on_free(None), savedrop=lambda: on_savedrop(None),
+              paper=paper_w, free=lambda: on_free(None), hold=lambda: on_hold(None), savedrop=lambda: on_savedrop(None),
               godrop=lambda: on_godrop(None), auto=lambda: on_auto(None), auto_stop=lambda: on_stop(None),
               drops=drops)
     display(widgets.VBox([img_w, info, widgets.HBox([want_w, b_pick, b_check]),
                           widgets.HBox([b_init, b_release, b_exit]),
                           widgets.HTML("<b>분리수거</b>: 색종이마다 놓는 자세를 한 번 가르친 뒤 [자동 분리수거 시작]"),
-                          widgets.HBox([paper_w, b_free, b_savedrop, b_godrop]),
+                          widgets.HBox([paper_w, b_free, b_hold, b_savedrop, b_godrop]),
                           widgets.HBox([b_auto, b_stop]), status]))
     status.value = hint
     if init_at_start:                                       # 시작할 때 초기 자세로 (탑뷰를 가리지 않게)

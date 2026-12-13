@@ -24,7 +24,7 @@ import top_calib as tc
 
 # 종류 → 분리수거 그룹 → 놓을 색종이. 실제 배치에 맞게 바꿀 것 (색종이 위치 이름은 top_calib.task_points)
 SORT_GROUP = {"carton": "paper", "a4": "paper", "vinyl": "vinyl", "yogurt": "plastic", "yakult": "plastic"}
-PAPER_FOR_GROUP = {"paper": "paper_front", "vinyl": "paper_left", "plastic": "paper_right"}
+PAPER_FOR_GROUP = {"vinyl": "paper_front", "plastic": "paper_left", "paper": "paper_right"}
 
 PERCEPTION_DEFAULTS = {
     "model": "best.onnx",
