@@ -485,12 +485,14 @@ class Picker:
 #   extra_close: 모델이 예측한 그리퍼 닫힘 값(J6)에 더 닫을 양 (물체에 닿으면 서보가 멈추고 힘을 유지)
 #   drop: 집은 뒤 버릴 곳. None = 잡은 채 초기 자세에서 대기, (u, v) = 탑뷰 픽셀 (예: 색종이 위치),
 #         [J1, J2, J3, J4, J5] = 직접 잰 관절값
+#   offset: 모델이 예측한 집는 자세에 더할 각도 {"J2": -3, ...} — 늘 조금 높게/낮게 잡으면 여기서 보정
+#           (J2를 줄이면 팔이 앞·아래로 숙여져 그리퍼 끝이 내려감. 약 3도 ≈ 1 cm)
 CLASS_RULES = {
     "carton": dict(rotate=True, extra_close=10, drop=None),    # 우유곽: 눕혀 있으면 좁은 쪽을 쥐게 손목 회전
     "yakult": dict(rotate=True, extra_close=8, drop=None),     # 요구르트병: 눕혀 있으면 손목 회전
     "yogurt": dict(rotate=False, extra_close=8, drop=None),    # 요거트(컵): 위에서 보면 원형 → 회전 안 함
     "vinyl": dict(rotate=False, extra_close=5, drop=None),     # 비닐: 얇아서 방향 상관없음
-    "a4": dict(rotate=False, extra_close=5, drop=None),        # 종이
+    "a4": dict(rotate=False, extra_close=5, drop=None, offset={"J2": -3}),   # 종이: 얇아서 1 cm 높으면 못 잡음 → 조금 더 내림
 }
 DEFAULT_RULE = dict(rotate=False, extra_close=5, drop=None)
 
@@ -546,6 +548,16 @@ def plan_grasp(ik, det, u, v, rule, angle=None, wrist_sign=1.0, wrist_offset=0.0
             j[4] = j5
         else:
             notes.append("거의 정사각형(%.2f)이라 손목 그대로" % det.get("aspect", 1.0))
+    off = rule.get("offset") or {}
+    if off:
+        changed = []
+        for name, deg in off.items():
+            i = int(str(name).upper().lstrip("J")) - 1
+            if 0 <= i < 5 and deg:
+                j[i] = float(np.clip(j[i] + deg, *JOINT_LIMITS[i]))
+                changed.append("J%d %+g" % (i + 1, deg))
+        if changed:
+            notes.append("보정 " + ", ".join(changed))
     if rule.get("extra_close"):
         j6 = min(180.0, j[5] + rule["extra_close"])
         notes.append("그리퍼 %d→%d (+%d)" % (round(j[5]), round(j6), rule["extra_close"]))
@@ -766,8 +778,9 @@ def run_pick(detector_file="best.onnx", model_file="pixel_ik_cls.npz", camera="t
                               for c, k in c2p.items() if c in det.names.values()))
     if not papers:
         print("※ 색종이 픽셀 위치가 없어요. 화면의 [색종이 위치 지정]으로 정해 주세요 (자동 분리수거에 필요)")
-    print("클래스별 처리:", "; ".join("%s(손목회전 %s, 더 닫기 +%d, 버리기 %s)" % (
-        c, "O" if r.get("rotate") else "X", r.get("extra_close", 0), "없음" if r.get("drop") is None else r["drop"])
+    print("클래스별 처리:", "; ".join("%s(손목회전 %s, 더 닫기 +%d%s)" % (
+        c, "O" if r.get("rotate") else "X", r.get("extra_close", 0),
+        (", 보정 " + ", ".join("%s %+g" % kv for kv in r["offset"].items())) if r.get("offset") else "")
         for c, r in rules.items() if c in det.names.values()))
     raw = connect_camera(camera)
     if raw is None:

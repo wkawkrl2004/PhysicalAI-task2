@@ -222,3 +222,17 @@ def test_paper_size_from_layout():
     half = (6 / 2 + 1) * 10                                       # 6 cm 색종이 + 여유 1 cm → 반폭 40 px
     assert pk.near_paper((50 + 39, 270 - 39), papers, half=half) == "left"     # 정사각형 모서리 근처도 '놓음'
     assert pk.near_paper((50 + 45, 270), papers, half=half) is None
+
+
+def test_class_offset(tmp_path):
+    U, J = synth()
+    m = pt.PixelIKModel.train(U, J, mlp_kw=dict(epochs=200, patience=100), verbose=False)
+    ik = pk.PixelIK(m.save(str(tmp_path / "m.npz")))
+    u, v = U[0]
+    base, _, _ = ik.predict(u, v)
+    det = {"cls": "a4", "center": (u, v), "aspect": 1.0}
+    j, notes = pk.plan_grasp(ik, det, u, v, pk.CLASS_RULES["a4"])
+    assert abs(j[1] - (base[1] - 3)) < 1e-6 and j[0] == base[0] and j[2] == base[2]
+    assert any("보정 J2 -3" in n for n in notes)
+    j2, _ = pk.plan_grasp(ik, det, u, v, dict(pk.CLASS_RULES["a4"], offset={"J2": -2, "J4": 4}))
+    assert abs(j2[1] - (base[1] - 2)) < 1e-6 and abs(j2[3] - min(180, base[3] + 4)) < 1e-6
