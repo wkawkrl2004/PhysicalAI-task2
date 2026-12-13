@@ -102,7 +102,7 @@ def test_picker_drop():
     steps = p.pick([60, 50, 30, 40, 70, 150], grasp=True, drop=[20, 80, 30, 30, 90])
     names = [s[0] for s in steps]
     assert names == ["접근 (위쪽)", "내려가기", "집기", "살짝 들어 올리기", "들고 옮길 높이", "색종이 쪽으로 회전",
-                     "놓는 자세 모양", "버릴 위치 위로", "놓기", "초기 자세"]
+                     "버릴 위치 위로", "놓기", "초기 자세"]
     assert steps[2][1][4] == 70 and steps[2][1][5] == 150           # 손목·그리퍼 예측값 그대로 사용
     assert steps[-1][1] == [90, 150, 0, 0, 90, 30]                  # 놓은 뒤 그리퍼 연 채 초기 자세
 
@@ -154,8 +154,9 @@ def test_picker_drop_carries_higher():
     st_ = {n: q for n, q in steps}
     assert st_["들고 옮길 높이"][1] == 90                            # 50 + 15 + 30 → 수직 90까지만
     assert st_["색종이 쪽으로 회전"][:2] == [20, 90]                  # 높은 채로 몸통만 돌림
-    assert st_["놓는 자세 모양"] == [20, 90, 30, 30, 90, 150]        # 어깨는 높게 둔 채 팔·손목 모양
-    assert st_["버릴 위치 위로"] == [20, 80, 30, 30, 90, 150]        # 마지막에 어깨를 내려 놓는 자세
+    assert st_["버릴 위치 위로"] == [20, 80, 30, 30, 90, 150]        # 높은 곳에서 놓는 자세로 한 번에
+    for q in (q for n, q in steps):                                 # 어깨를 세운 채 팔을 곧게 펴지 않음 (카메라)
+        assert not (q[1] >= 85 and q[2] >= 60)
 
 
 def test_go_init_staged_avoids_upright():

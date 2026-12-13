@@ -471,7 +471,8 @@ class Picker:
         steps.append(("살짝 들어 올리기", a.write(lift, a.move_ms // 2 + 300)))
         if drop is not None:
             # 한 번에 놓는 자세로 가면 낮은 높이로 몸통이 돌면서 바닥을 긁고 다른 물체를 밀어냄 →
-            # ① 들기 (수직 90까지만) ② 높은 채로 몸통 회전 ③ 놓는 자세 모양(J3~J5) ④ 어깨를 내려 놓는 자세로
+            # ① 들기 (수직 90까지만) ② 높은 채로 몸통 회전 ③ 놓는 자세로 (팔 모양과 어깨를 함께 — 어깨를 세운 채
+            #    팔을 먼저 펴면 똑바로 서서 카메라에 닿음)
             ms = max(400, int(a.move_ms * 0.7))
             pose = list(lift)
             hi = min(pose[1] + self.drop_lift, max(pose[1], 90))
@@ -480,9 +481,7 @@ class Picker:
                 steps.append(("들고 옮길 높이", a.write(pose, ms)))
             pose[0] = drop[0]
             steps.append(("색종이 쪽으로 회전", a.write(pose)))
-            pose[2:5] = list(drop[2:5])
-            steps.append(("놓는 자세 모양", a.write(pose, ms)))
-            steps.append(("버릴 위치 위로", a.write(list(drop[:5]) + [g], ms)))
+            steps.append(("버릴 위치 위로", a.write(list(drop[:5]) + [g])))
             steps.append(("놓기", [*map(int, drop[:5]), a.grip(a.grip_open)]))
             steps += self.go_init(None)
             return steps
