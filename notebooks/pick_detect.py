@@ -503,6 +503,7 @@ class Picker:
 # 클래스별 처리 규칙 (인식된 클래스마다 잡는 방식을 다르게)
 #   rotate: 회전 상자의 긴 변 방향에 맞춰 손목(J5)을 돌릴지 (길쭉한 물체만)
 #   extra_close: 모델이 예측한 그리퍼 닫힘 값(J6)에 더 닫을 양 (물체에 닿으면 서보가 멈추고 힘을 유지)
+#   grip: 그리퍼 값을 이 값으로 고정 (예: 180 = 끝까지 닫기). 있으면 extra_close 대신 씀
 #   drop: 집은 뒤 버릴 곳. None = 잡은 채 초기 자세에서 대기, (u, v) = 탑뷰 픽셀 (예: 색종이 위치),
 #         [J1, J2, J3, J4, J5] = 직접 잰 관절값
 #   rotate_lift: 손목을 90도 돌릴 때 어깨(J2)를 들어 올릴 각도 (돌린 만큼 비례). 손목을 돌리면 비스듬한 그리퍼의
@@ -510,8 +511,8 @@ class Picker:
 #   offset: 모델이 예측한 집는 자세에 더할 각도 {"J2": -3, ...} — 늘 조금 높게/낮게 잡으면 여기서 보정
 #           (J2를 줄이면 팔이 앞·아래로 숙여져 그리퍼 끝이 내려감. 약 3도 ≈ 1 cm)
 CLASS_RULES = {
-    "carton": dict(rotate=True, extra_close=20, drop=None, rotate_lift=2),   # 우유곽: 눕혀 있으면 좁은 쪽을 쥐게 손목 회전.
-                                                                             #   모서리를 잡으면 미끄러져서 더 세게 닫음
+    "carton": dict(rotate=True, grip=180, drop=None, rotate_lift=2),         # 우유곽: 눕혀 있으면 좁은 쪽을 쥐게 손목 회전.
+                                                                             #   모서리를 잡으면 미끄러져서 그리퍼를 끝까지 닫음
     "yakult": dict(rotate=True, extra_close=8, drop=None, rotate_lift=2),    # 요구르트병: 눕혀 있으면 손목 회전
     "yogurt": dict(rotate=False, extra_close=20, drop=None),   # 요거트(컵): 원형이라 회전 안 함. 속이 비어 찌그러지며
                                                                #   빠지므로 더 세게 닫음
@@ -595,7 +596,10 @@ def plan_grasp(ik, det, u, v, rule, angle=None, wrist_sign=1.0, wrist_offset=0.0
                 changed.append("J%d %+g" % (i + 1, deg))
         if changed:
             notes.append("보정 " + ", ".join(changed))
-    if rule.get("extra_close"):
+    if rule.get("grip") is not None:                     # 그리퍼 값 고정 (예: 180 = 끝까지 닫기)
+        notes.append("그리퍼 %d→%d (고정)" % (round(j[5]), round(rule["grip"])))
+        j[5] = float(np.clip(rule["grip"], 0, 180))
+    elif rule.get("extra_close"):
         j6 = min(180.0, j[5] + rule["extra_close"])
         notes.append("그리퍼 %d→%d (+%d)" % (round(j[5]), round(j6), rule["extra_close"]))
         j[5] = j6
@@ -846,8 +850,9 @@ def run_pick(detector_file="best.onnx", model_file="pixel_ik_cls.npz", camera="t
                               for c, k in c2p.items() if c in det.names.values()))
     if not papers:
         print("※ 색종이 픽셀 위치가 없어요. 화면의 [색종이 위치 지정]으로 정해 주세요 (자동 분리수거에 필요)")
-    print("클래스별 처리:", "; ".join("%s(손목회전 %s, 더 닫기 +%d%s)" % (
-        c, "O" if r.get("rotate") else "X", r.get("extra_close", 0),
+    print("클래스별 처리:", "; ".join("%s(손목회전 %s, %s%s)" % (
+        c, "O" if r.get("rotate") else "X",
+        ("그리퍼 %d 고정" % r["grip"]) if r.get("grip") is not None else "더 닫기 +%d" % r.get("extra_close", 0),
         (", 보정 " + ", ".join("%s %+g" % kv for kv in r["offset"].items())) if r.get("offset") else "")
         for c, r in rules.items() if c in det.names.values()))
     raw = connect_camera(camera)
