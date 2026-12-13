@@ -185,8 +185,10 @@ def test_go_init_staged_avoids_upright():
     for q in poses:
         assert not (q[1] < 90 and q[3] < 40)                 # 어깨가 앞쪽일 때 손목 안 접음 (바닥)
         assert not (q[1] > 100 and q[3] > 0)                 # 손목을 편 채로 100 넘게 안 넘김 (카메라)
-    arm.last = [40, 80, 60, 40, 90, 150]                     # 들어도 수직(90)까지만
+    arm.last = [40, 80, 50, 40, 90, 150]                     # 들어도 수직(90)까지만
     assert p.go_init()[0][1][1] == 90
+    arm.last = [40, 80, 60, 40, 90, 150]                     # 팔꿈치가 펴져 있으면(J3 ≥ 60) 75까지만 → 이미 넘어서 안 듦
+    assert p.go_init()[0][0] != "초기 자세로: 어깨 들기"
     p3 = pk.Picker(A(), [90, 150, 0, 0, 90, 30], None, None, return_order=["J2=120", "J2"])
     p3.arm.last = [90, 60, 20, 20, 90, 30]
     assert [s[1][1] for s in p3.go_init()] == [120, 150, 150]          # 마지막은 정확한 초기 자세로
@@ -244,3 +246,22 @@ def test_class_offset(tmp_path):
     assert any("보정 J2 -3" in n for n in notes)
     j2, _ = pk.plan_grasp(ik, det, u, v, dict(pk.CLASS_RULES["a4"], offset={"J2": -2, "J4": 4}))
     assert abs(j2[1] - (base[1] - 2)) < 1e-6 and abs(j2[3] - min(180, base[3] + 4)) < 1e-6
+
+
+def test_return_from_straight_elbow_drop_pose():
+    class A(FakeArm):
+        last = None
+
+        def current(self):
+            return list(self.last) if self.last else None
+
+        def write(self, j, ms=None):
+            j = super().write(j, ms)
+            self.last = list(j)
+            return j
+    arm = A()
+    arm.last = [25, 60, 90, 83, 89, 30]                       # 실제 오른쪽 색종이 놓는 자세 (팔꿈치 펴짐)
+    steps = pk.Picker(arm, [90, 150, 0, 0, 90, 30], None, None).go_init()
+    assert steps[0] == ("초기 자세로: 어깨 들기", [25, 75, 90, 83, 89, 30])   # 펴진 팔은 75까지만
+    for _, q in steps:
+        assert not (q[1] >= 85 and q[2] >= 60)                # 어깨 세운 채 팔 펴진 자세 없음

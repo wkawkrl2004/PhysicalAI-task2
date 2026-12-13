@@ -413,6 +413,13 @@ class Picker:
         self.grip_close, self.hold = grip_close, hold_after_grasp
         self.at_init = False
 
+    @staticmethod
+    def safe_lift(pose, lift):
+        """어깨(J2)를 lift만큼 들되 수직 90까지만. 팔꿈치가 펴져 있으면(J3 ≥ 60) 75까지만 —
+        펴진 팔로 어깨를 세우면 똑바로 서서 탑뷰 카메라에 닿음."""
+        cap = 90 if pose[2] < 60 else 75
+        return min(pose[1] + lift, max(pose[1], cap))
+
     def go_init(self, grip=None):
         """초기 자세로. 관절을 한꺼번에 움직이면 가는 도중 팔이 위로 똑바로 서서 탑뷰 카메라에 닿을 수 있어서,
         return_order 순서대로 나눠 움직인다 (기본: 팔꿈치·손목 접기 → 몸통 회전 → 어깨 뒤로)."""
@@ -424,7 +431,7 @@ class Picker:
             ms = max(400, int(self.arm.move_ms * 0.7))
             for name in self.return_order:
                 if name == "J2up":
-                    up = min(pose[1] + self.return_lift, max(pose[1], 90))
+                    up = self.safe_lift(pose, self.return_lift)
                     if up - pose[1] >= 2:
                         pose[1] = up
                         steps.append(("초기 자세로: 어깨 들기", self.arm.write(pose, ms)))
@@ -475,7 +482,7 @@ class Picker:
             #    팔을 먼저 펴면 똑바로 서서 카메라에 닿음)
             ms = max(400, int(a.move_ms * 0.7))
             pose = list(lift)
-            hi = min(pose[1] + self.drop_lift, max(pose[1], 90))
+            hi = self.safe_lift(pose, self.drop_lift)
             if hi - pose[1] >= 2:
                 pose[1] = hi
                 steps.append(("들고 옮길 높이", a.write(pose, ms)))
