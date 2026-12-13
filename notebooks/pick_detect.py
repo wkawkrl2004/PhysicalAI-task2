@@ -517,7 +517,7 @@ CLASS_RULES = {
     "yogurt": dict(rotate=False, extra_close=20, drop=None),   # 요거트(컵): 원형이라 회전 안 함. 속이 비어 찌그러지며
                                                                #   빠지므로 더 세게 닫음
     "vinyl": dict(rotate=True, extra_close=5, drop=None, rotate_lift=2),     # 비닐: 가로/세로에 따라 잡히는 게 달라 손목 회전
-    "a4": dict(rotate=False, extra_close=5, drop=None, offset={"J2": -3}),   # 종이: 얇아서 1 cm 높으면 못 잡음 → 조금 더 내림
+    "a4": dict(rotate=False, extra_close=10, drop=None, offset={"J2": -3}),  # 종이: 얇아서 1 cm 높으면 못 잡음 → 조금 더 내림
 }
 DEFAULT_RULE = dict(rotate=False, extra_close=5, drop=None)
 
