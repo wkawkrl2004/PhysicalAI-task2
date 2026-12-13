@@ -390,10 +390,13 @@ class Picker:
     """
 
     STAGES = {"J3J4": (2, 3, 4), "J1": (0,), "J2": (1,)}   # 단계 이름 → 그 단계에서 맞추는 관절 (J5는 접을 때 같이)
+    # "J2up": 어깨(J2)만 return_lift도 들어 올림 (수직 90은 넘지 않음) — 앞으로 뻗은 채 접으면 바닥에 닿아서 먼저 띄움
 
-    def __init__(self, arm, init_pose, via_pose, grip_close, hold_after_grasp=True, return_order=("J3J4", "J1", "J2")):
+    def __init__(self, arm, init_pose, via_pose, grip_close, hold_after_grasp=True,
+                 return_order=("J2up", "J3J4", "J1", "J2"), return_lift=30):
         self.arm, self.init = arm, list(init_pose)
         self.return_order = tuple(return_order or ())
+        self.return_lift = return_lift
         self.via = list(via_pose) if via_pose else None
         self.grip_close, self.hold = grip_close, hold_after_grasp
         self.at_init = False
@@ -408,6 +411,12 @@ class Picker:
             pose = list(cur[:5]) + [g]
             ms = max(400, int(self.arm.move_ms * 0.7))
             for name in self.return_order:
+                if name == "J2up":
+                    up = min(pose[1] + self.return_lift, max(pose[1], 90))
+                    if up - pose[1] >= 2:
+                        pose[1] = up
+                        steps.append(("초기 자세로: 어깨 들기", self.arm.write(pose, ms)))
+                    continue
                 idx = self.STAGES.get(name, ())
                 if all(abs(pose[i] - self.init[i]) < 2 for i in idx):
                     continue
@@ -648,7 +657,7 @@ def run_pick(detector_file="best.onnx", model_file="pixel_ik_cls.npz", camera="t
              move_ms=1500, approach_up=15, conf=0.47, hold_after_grasp=True, init_at_start=True, n_vote=5,
              class_rules=None, wrist_sign=1.0, wrist_offset=0.0, aspect_min=1.25,
              class_to_paper=None, paper_pixels=None, drop_file=DROP_FILE, paper_radius=45, auto_settle=1.0,
-             max_picks=6, return_order=("J3J4", "J1", "J2")):
+             max_picks=6, return_order=("J2up", "J3J4", "J1", "J2"), return_lift=30):
     import collections
     import ipywidgets as widgets
     from IPython.display import display
@@ -661,7 +670,7 @@ def run_pick(detector_file="best.onnx", model_file="pixel_ik_cls.npz", camera="t
         if miss:
             print("※ 시연이 없어 %s 자세로 잡는 클래스: %s" % (ik.base_class, ", ".join(miss)))
     arm = Arm(grip_open, move_ms, approach_up)
-    picker = Picker(arm, init_pose, via_pose, grip_close, hold_after_grasp, return_order)
+    picker = Picker(arm, init_pose, via_pose, grip_close, hold_after_grasp, return_order, return_lift)
     rules = dict(CLASS_RULES, **(class_rules or {}))
     c2p = dict(CLASS_TO_PAPER, **(class_to_paper or {}))
     papers = dict(paper_pixels or {})

@@ -167,11 +167,14 @@ def test_go_init_staged_avoids_upright():
     p = pk.Picker(arm, [90, 150, 0, 0, 90, 30], None, None)
     steps = p.go_init()
     poses = [s[1] for s in steps]
-    assert [s[0] for s in steps] == ["초기 자세로: J3J4", "초기 자세로: J1", "초기 자세로: J2"]
-    assert poses[0] == [40, 40, 0, 0, 90, 30]                # 먼저 팔꿈치·손목 접기 (어깨·몸통 그대로)
-    assert poses[1] == [90, 40, 0, 0, 90, 30] and poses[-1] == [90, 150, 0, 0, 90, 30]
-    for q in poses:                                          # 가는 동안 팔이 곧게 펴진 채 어깨가 세워지지 않음
-        assert not (q[1] > 60 and q[2] > 45)
+    assert [s[0] for s in steps] == ["초기 자세로: 어깨 들기", "초기 자세로: J3J4", "초기 자세로: J1", "초기 자세로: J2"]
+    assert poses[0] == [40, 70, 60, 40, 90, 30]              # 먼저 어깨만 30도 들어 바닥에서 띄움
+    assert poses[1] == [40, 70, 0, 0, 90, 30]                # 그다음 팔꿈치·손목 접기
+    assert poses[2] == [90, 70, 0, 0, 90, 30] and poses[-1] == [90, 150, 0, 0, 90, 30]
+    for q in poses:                                          # 팔이 펴진 채 어깨가 수직을 넘지 않음
+        assert not (q[1] > 90 and q[2] > 45)
+    arm.last = [40, 80, 60, 40, 90, 150]                     # 들어도 수직(90)까지만
+    assert p.go_init()[0][1][1] == 90
     assert p.go_init()[-1][0] == "초기 자세"                  # 이미 초기 자세면 한 번만
     p2 = pk.Picker(A(), [90, 150, 0, 0, 90, 30], None, None, return_order=[])
     assert [s[0] for s in p2.go_init()] == ["초기 자세"]
