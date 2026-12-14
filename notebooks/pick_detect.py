@@ -514,6 +514,8 @@ class Picker:
 #         [J1, J2, J3, J4, J5] = 직접 잰 관절값
 #   rotate_lift: 손목을 90도 돌릴 때 어깨(J2)를 들어 올릴 각도 (돌린 만큼 비례). 손목을 돌리면 비스듬한 그리퍼의
 #                한쪽 손가락이 내려가 바닥에 박혀서 그만큼 높임. rotate_max: 손목 회전 최대 각도 (None = 90)
+#   rotate_scale: 계산한 손목 회전의 몇 배만 돌릴지 (1 = 긴 변에 수직으로 다 맞춤, 0.6 = 60%만 돌려 살짝 틀어 잡음).
+#                 덜 돌리면 손가락이 덜 내려가 바닥에 덜 박힘. 부드러운 비닐에 알맞고 딱딱한 상자에는 안 맞음
 #   offset: 모델이 예측한 집는 자세에 더할 각도 {"J2": -3, ...} — 늘 조금 높게/낮게 잡으면 여기서 보정
 #           (J2를 줄이면 팔이 앞·아래로 숙여져 그리퍼 끝이 내려감. 약 3도 ≈ 1 cm)
 CLASS_RULES = {
@@ -526,6 +528,7 @@ CLASS_RULES = {
     #   세움(위에서 정사각형 테두리): 회전축 쪽 테두리 가장자리를 집음 (몸통은 비어서 찌그러짐). 테두리가 높으면
     #   upright의 offset에 {"J2": +n}을 넣어 높여 잡기
     "vinyl": dict(rotate=True, extra_close=5, drop=None, rotate_lift=1,      # 비닐: 가로/세로에 따라 잡히는 게 달라 손목 회전.
+                  rotate_scale=0.6,                                          #   60%만 돌려 살짝 틀어 잡음 (바닥에 덜 박힘)
                   offset={"J2": -2}),                                        #   얇아서 살짝 높으면 놓침 → 조금 내림
     "a4": dict(rotate=False, extra_close=10, drop=None, offset={"J2": -3}),  # 종이: 얇아서 1 cm 높으면 못 잡음 → 조금 더 내림
 }
@@ -598,6 +601,10 @@ def plan_grasp(ik, det, u, v, rule, angle=None, wrist_sign=1.0, wrist_offset=0.0
         if square or det.get("aspect", 1.0) >= aspect_min:
             base5 = j[4]
             j5, delta = wrist_j5(base5, angle, u, v, ik, wrist_sign, wrist_offset, 90 if square else 180)
+            scale = rule.get("rotate_scale", 1.0)            # 1 미만: 긴 변에 다 맞추지 않고 일부만 돌림
+            if scale != 1.0:
+                delta = delta * scale
+                j5 = float(np.clip(base5 + wrist_sign * delta, 0, 180))
             cap = rule.get("rotate_max")                     # 손목을 너무 크게 돌리지 않게
             if cap is not None and abs(delta) > cap:
                 delta = math.copysign(cap, delta)

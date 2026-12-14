@@ -277,7 +277,7 @@ def test_rotate_lift_and_cap(tmp_path):
     base, _, _ = ik.predict(u, v)
     arm_dir = pk.arm_direction(ik, u, v)
     det = {"cls": "vinyl", "center": (u, v), "aspect": 2.0}
-    rule = dict(pk.CLASS_RULES["vinyl"], rotate_lift=2, offset={})          # 손목 회전 들기만 따로 시험
+    rule = dict(pk.CLASS_RULES["vinyl"], rotate_lift=2, rotate_scale=1.0, offset={})   # 손목 회전 들기만 따로 시험
     j0, _ = pk.plan_grasp(ik, det, u, v, rule, angle=arm_dir)               # 팔 방향과 나란함 → 회전·들기 없음
     assert abs(j0[1] - base[1]) < 1e-6 and abs(j0[4] - base[4]) < 1e-6
     j90, notes = pk.plan_grasp(ik, det, u, v, rule, angle=(arm_dir + 90) % 180)   # 90도 → J2 +2
@@ -286,6 +286,12 @@ def test_rotate_lift_and_cap(tmp_path):
     assert abs(j30[1] - (base[1] + 1)) < 1e-6
     jc, _ = pk.plan_grasp(ik, det, u, v, dict(rule, rotate_max=45), angle=(arm_dir + 80) % 180)
     assert abs(abs(jc[4] - base[4]) - 45) < 1e-6                             # 회전 45도로 제한
+    js, notes = pk.plan_grasp(ik, det, u, v, dict(rule, rotate_scale=0.6), angle=(arm_dir + 90) % 180)
+    assert abs(abs(js[4] - base[4]) - 54) < 1e-6                             # 90도의 60%만 회전
+    up = 2 * math.sin(math.radians(54))
+    assert abs(js[1] - (base[1] + up)) < 1e-6                                # 들기도 줄어든 회전 기준
+    assert pk.CLASS_RULES["vinyl"]["rotate_scale"] == 0.6
+    assert "rotate_scale" not in pk.CLASS_RULES["carton"]                    # 우유곽은 그대로 수직
 
 
 def test_sort_near_first_and_scene_counts():
