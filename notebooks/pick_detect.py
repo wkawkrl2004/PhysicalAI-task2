@@ -514,8 +514,11 @@ CLASS_RULES = {
     "carton": dict(rotate=True, grip=180, drop=None, rotate_lift=2),         # 우유곽: 눕혀 있으면 좁은 쪽을 쥐게 손목 회전.
                                                                              #   모서리를 잡으면 미끄러져서 그리퍼를 끝까지 닫음
     "yakult": dict(rotate=True, extra_close=8, drop=None, rotate_lift=2),    # 요구르트병: 눕혀 있으면 손목 회전
-    "yogurt": dict(rotate=False, extra_close=20, drop=None),   # 요거트(컵): 원형이라 회전 안 함. 속이 비어 찌그러지며
-                                                               #   빠지므로 더 세게 닫음
+    "yogurt": dict(rotate=True, grip=180, drop=None, rotate_lift=2,   # 요거트(컵): 놓인 모양이 제각각 →
+                   upright=dict(aspect_max=1.25, edge_cm=2.5, square=True, offset={})),
+    #   눕힘(길쭉함): 긴 변에 맞춰 손목 회전, 몸통을 끝까지 닫아 쥠
+    #   세움(위에서 정사각형 테두리): 회전축 쪽 테두리 가장자리를 집음 (몸통은 비어서 찌그러짐). 테두리가 높으면
+    #   upright의 offset에 {"J2": +n}을 넣어 높여 잡기
     "vinyl": dict(rotate=True, extra_close=5, drop=None, rotate_lift=2),     # 비닐: 가로/세로에 따라 잡히는 게 달라 손목 회전
     "a4": dict(rotate=False, extra_close=10, drop=None, offset={"J2": -3}),  # 종이: 얇아서 1 cm 높으면 못 잡음 → 조금 더 내림
 }
@@ -533,10 +536,12 @@ def arm_direction(ik, u, v):
     return math.degrees(math.atan2(v - ik.v0, u - ik.u0)) % 180.0
 
 
-def wrist_j5(j5_base, long_axis, u, v, ik, sign=1.0, offset=0.0):
+def wrist_j5(j5_base, long_axis, u, v, ik, sign=1.0, offset=0.0, period=180):
     """물체 긴 변이 팔 방향과 나란하면 손목 그대로(시연 기준), 틀어진 만큼 J5를 돌린다.
-    sign: 손목이 반대로 돌면 -1, offset: 시연 기준이 '긴 변 ⟂ 팔'이었다면 90."""
-    delta = wrap90(long_axis - arm_direction(ik, u, v) + offset)
+    sign: 손목이 반대로 돌면 -1, offset: 시연 기준이 '긴 변 ⟂ 팔'이었다면 90.
+    period=90: 정사각형 물체 — 가장 가까운 변에 맞춤 (최대 ±45도)."""
+    x = long_axis - arm_direction(ik, u, v) + offset
+    delta = wrap90(x) if period == 180 else ((x + period / 2.0) % period) - period / 2.0
     j5 = j5_base + sign * delta
     if j5 < 0:                          # 그리퍼는 180도 돌려도 같으므로 범위 안으로
         j5 += 180.0
@@ -561,15 +566,31 @@ def stable_angle(history, ref, max_px=25):
     return (math.degrees(math.atan2(s_, c)) / 2.0) % 180.0
 
 
-def plan_grasp(ik, det, u, v, rule, angle=None, wrist_sign=1.0, wrist_offset=0.0, aspect_min=1.25):
-    """인식 결과 + 클래스 규칙 → (관절 [J1..J6], 설명). 관절 모델 예측에 손목 회전·더 닫기를 더한다."""
-    j, phi, d = ik.predict(u, v, det["cls"])
+def plan_grasp(ik, det, u, v, rule, angle=None, wrist_sign=1.0, wrist_offset=0.0, aspect_min=1.25, px_per_cm=None):
+    """인식 결과 + 클래스 규칙 → (관절 [J1..J6], 설명). 관절 모델 예측에 손목 회전·더 닫기를 더한다.
+
+    rule["upright"]가 있고 위에서 본 모양이 거의 정사각형(비율 < aspect_max)이면 '세워진 물체'로 보고
+    (예: 입구가 위인 요거트 컵) 회전축 쪽 테두리 가장자리를 집는다: 목표점을 회전축 쪽으로 edge_cm 옮기고,
+    손목은 정사각형 테두리의 가장 가까운 변에 맞추고(90도 주기), upright 안의 offset·grip 등을 쓴다."""
     notes = []
+    square = False
+    up = rule.get("upright")
+    if up and det.get("aspect", 1.0) < up.get("aspect_max", aspect_min):
+        s = px_per_cm or up.get("px_per_cm", 10.0)
+        e = up.get("edge_cm", 2.5) * s
+        L = math.hypot(ik.u0 - u, ik.v0 - v)
+        if L > 1e-6:
+            u, v = u + (ik.u0 - u) / L * e, v + (ik.v0 - v) / L * e
+        notes.append("세워짐(비율 %.2f) → 회전축 쪽 테두리 %.1f cm 앞을 집음" % (det.get("aspect", 1.0), up.get("edge_cm", 2.5)))
+        rule = dict(rule, **{k: up[k] for k in ("offset", "grip", "extra_close", "rotate_lift") if k in up})
+        rule["rotate"] = up.get("square", True)
+        square = rule["rotate"]
+    j, phi, d = ik.predict(u, v, det["cls"])
     angle = det.get("long_axis") if angle is None else angle
     if rule.get("rotate") and angle is not None:
-        if det.get("aspect", 1.0) >= aspect_min:
+        if square or det.get("aspect", 1.0) >= aspect_min:
             base5 = j[4]
-            j5, delta = wrist_j5(base5, angle, u, v, ik, wrist_sign, wrist_offset)
+            j5, delta = wrist_j5(base5, angle, u, v, ik, wrist_sign, wrist_offset, 90 if square else 180)
             cap = rule.get("rotate_max")                     # 손목을 너무 크게 돌리지 않게
             if cap is not None and abs(delta) > cap:
                 delta = math.copysign(cap, delta)
@@ -921,7 +942,7 @@ def run_pick(detector_file="best.onnx", model_file="pixel_ik_cls.npz", camera="t
             return None, None, "<b style='color:red'>(%d, %d)는 배운 범위 밖이에요</b>" % (u, v)
         rule = rules.get(tgt["cls"], DEFAULT_RULE)
         ang = stable_angle(list(st["hist"]), tgt)
-        j, notes = plan_grasp(ik, tgt, u, v, rule, ang, wrist_sign, wrist_offset, aspect_min)
+        j, notes = plan_grasp(ik, tgt, u, v, rule, ang, wrist_sign, wrist_offset, aspect_min, paper_px_per_cm(papers))
         drop = None
         if grasp:
             paper = c2p.get(tgt["cls"])
@@ -1169,7 +1190,7 @@ def run_pick(detector_file="best.onnx", model_file="pixel_ik_cls.npz", camera="t
                     info.value = "인식 %d개 | 집을 물체 없음 (범위 안에 없음) | %.1f FPS" % (len(st["dets"]), st["fps"])
                 else:
                     j, notes = plan_grasp(ik, t, t["center"][0], t["center"][1], rules.get(t["cls"], DEFAULT_RULE),
-                                          None, wrist_sign, wrist_offset, aspect_min)
+                                          None, wrist_sign, wrist_offset, aspect_min, paper_px_per_cm(papers))
                     info.value = ("인식 %d개 | 선택: <b>%s</b> %.2f, 중심 (%.0f, %.0f) → 관절 <b>%s</b>%s%s | %.1f FPS" % (
                         len(st["dets"]), t["cls"], t["score"], t["center"][0], t["center"][1],
                         [int(round(x)) for x in j], cls_note(t["cls"]),

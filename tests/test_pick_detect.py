@@ -85,8 +85,8 @@ def test_plan_grasp_by_class(tmp_path):
     assert j[5] == 180 and len(notes) == 3                               # 손목, 회전 들기, 그리퍼 끝까지 (고정)
     j2, _ = pk.plan_grasp(ik, dict(det, aspect=1.05), u, v, pk.CLASS_RULES["carton"])   # 정사각형 → 손목 그대로
     assert j2[4] == base[4]
-    j3, _ = pk.plan_grasp(ik, dict(det, cls="yogurt"), u, v, pk.CLASS_RULES["yogurt"])  # 요거트(원형)는 회전 안 함
-    assert j3[4] == base[4] and j3[5] == min(180, base[5] + 20)                       # 속이 빈 컵은 더 세게
+    j3, _ = pk.plan_grasp(ik, dict(det, cls="yogurt"), u, v, pk.CLASS_RULES["yogurt"])  # 눕힌 요거트(길쭉): 손목 회전
+    assert j3[4] != base[4] and j3[5] == 180                                          # 속이 빈 컵은 끝까지
     j4, _ = pk.plan_grasp(ik, dict(det, cls="vinyl"), u, v, pk.CLASS_RULES["vinyl"])    # 비닐은 손목 회전
     assert j4[4] != base[4]
     dj = pk.drop_joints(ik, (u, v), approach_up=15)
@@ -324,3 +324,21 @@ def test_failed_objects_go_last_then_give_up():
     assert f([("yakult", 302, 201)]) == ["yakult", "carton", "vinyl"]        # 1번 실패: 그대로
     assert f([("yakult", 302, 201)] * 2) == ["carton", "vinyl", "yakult"]    # 2번: 맨 뒤로 (남은 게 없으면 다시)
     assert f([("yakult", 302, 201)] * 4) == ["carton", "vinyl"]              # 4번: 포기
+
+
+def test_upright_yogurt_grips_near_rim(tmp_path):
+    U, J = synth()
+    m = pt.PixelIKModel.train(U, J, mlp_kw=dict(epochs=200, patience=100), verbose=False)
+    ik = pk.PixelIK(m.save(str(tmp_path / "m.npz")))
+    u, v = U[5]
+    arm = pk.arm_direction(ik, u, v)
+    rule = pk.CLASS_RULES["yogurt"]
+    det = {"cls": "yogurt", "center": (u, v), "aspect": 1.05}                     # 위에서 정사각형 = 세워짐
+    j, notes = pk.plan_grasp(ik, det, u, v, rule, angle=(arm + 70) % 180, px_per_cm=10)
+    L = math.hypot(ik.u0 - u, ik.v0 - v)
+    nu, nv = u + (ik.u0 - u) / L * 25, v + (ik.v0 - v) / L * 25                    # 회전축 쪽으로 2.5 cm (25 px)
+    jn, _, _ = ik.predict(nu, nv)
+    assert abs(j[1] - jn[1]) < 1e-6 or any("J2" in n for n in notes)              # 옮긴 점의 자세
+    assert abs(j[0] - jn[0]) < 1e-6
+    assert any("세워짐" in n for n in notes) and j[5] == 180
+    assert abs(abs(j[4] - jn[4]) - 20) < 1e-6                                     # 70도 틀어짐 → 가까운 변으로 -20도만
