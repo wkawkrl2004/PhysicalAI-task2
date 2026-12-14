@@ -353,3 +353,13 @@ def test_vinyl_default_lower(tmp_path):
     det = {"cls": "vinyl", "center": (u, v), "aspect": 1.0}                   # 회전 없음
     j, notes = pk.plan_grasp(ik, det, u, v, pk.CLASS_RULES["vinyl"])
     assert abs(j[1] - (base[1] - 2)) < 1e-6 and any("보정 J2 -2" in n for n in notes)
+
+
+def test_approach_keeps_forearm_direction():
+    arm = FakeArm()
+    p = pk.Picker(arm, [90, 150, 0, 0, 90, 30], None, None, approach_j3=-1)
+    steps = p.pick([60, 40, 50, 30, 90, 150], grasp=True)
+    st_ = dict(steps)
+    assert st_["접근 (위쪽)"][:4] == [60, 55, 35, 30]                # J2 +15, J3 -15 (J2+J3 그대로)
+    assert st_["내려가기"][:4] == [60, 40, 50, 30]
+    assert pk.Picker(FakeArm(), [90, 150, 0, 0, 90, 30], None, None).pick([60, 40, 50, 30, 90, 150], False)[0][1][2] == 50

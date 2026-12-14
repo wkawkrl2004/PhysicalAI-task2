@@ -404,8 +404,12 @@ class Picker:
     # 넘기면 카메라 쪽을 쓸고 지나가서, 기본 순서는 어깨를 수직 조금 뒤(100)까지 세운 상태에서 손목을 접은 뒤 넘김
 
     def __init__(self, arm, init_pose, via_pose, grip_close, hold_after_grasp=True,
-                 return_order=("J2up", "J3", "J1", "J2=100", "J4", "J2"), return_lift=30, drop_lift=30):
+                 return_order=("J2up", "J3", "J1", "J2=100", "J4", "J2"), return_lift=30, drop_lift=30,
+                 approach_j3=0.0):
         self.arm, self.init = arm, list(init_pose)
+        # 접근 자세: 어깨(J2)만 들면 팔 전체가 어깨를 축으로 돌아서, 먼 물체는 내려갈 때 앞으로 쓸며 대각선으로 박힘.
+        # approach_j3 = -1 이면 어깨를 든 만큼 팔꿈치(J3)를 반대로 접어 팔뚝·그리퍼 방향을 유지 → 거의 수직으로 내려감
+        self.approach_j3 = approach_j3
         self.drop_lift = drop_lift
         self.return_order = tuple(return_order or ())
         self.return_lift = return_lift
@@ -466,6 +470,8 @@ class Picker:
         self.at_init = False
         up = list(joints[:5]) + [a.grip_open]
         up[1] = min(up[1] + a.approach_up, 180)
+        if self.approach_j3:
+            up[2] = float(np.clip(up[2] + self.approach_j3 * (up[1] - joints[1]), 0, 180))
         steps.append(("접근 (위쪽)", a.write(up)))
         down = list(joints[:5]) + [a.grip_open]
         steps.append(("내려가기", a.write(down, a.move_ms // 2 + 300)))
@@ -832,7 +838,7 @@ def run_pick(detector_file="best.onnx", model_file="pixel_ik_cls.npz", camera="t
              class_to_paper=None, paper_pixels=None, drop_file=DROP_FILE, paper_radius=None, auto_settle=1.0,
              max_picks=None, return_order=("J2up", "J3", "J1", "J2=100", "J4", "J2"), return_lift=30,
              paper_pix_file=PAPER_PIX_FILE, paper_size_cm=6.0, paper_margin_cm=1.0, drop_lift=30,
-             pick_order="near", max_tries=2, empty_checks=3, give_up_tries=4):
+             pick_order="near", max_tries=2, empty_checks=3, give_up_tries=4, approach_j3=0.0):
     import collections
     import ipywidgets as widgets
     from IPython.display import display
@@ -845,7 +851,8 @@ def run_pick(detector_file="best.onnx", model_file="pixel_ik_cls.npz", camera="t
         if miss:
             print("※ 시연이 없어 %s 자세로 잡는 클래스: %s" % (ik.base_class, ", ".join(miss)))
     arm = Arm(grip_open, move_ms, approach_up)
-    picker = Picker(arm, init_pose, via_pose, grip_close, hold_after_grasp, return_order, return_lift, drop_lift)
+    picker = Picker(arm, init_pose, via_pose, grip_close, hold_after_grasp, return_order, return_lift, drop_lift,
+                    approach_j3)
     rules = dict(CLASS_RULES, **(class_rules or {}))
     c2p = dict(CLASS_TO_PAPER, **(class_to_paper or {}))
     papers = {k: tuple(v) for k, v in (paper_pixels or {}).items() if v}   # 설정 셀의 PAPERS
