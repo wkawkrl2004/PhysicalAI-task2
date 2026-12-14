@@ -405,12 +405,13 @@ class Picker:
 
     def __init__(self, arm, init_pose, via_pose, grip_close, hold_after_grasp=True,
                  return_order=("J2up", "J3", "J1", "J2=100", "J4", "J2"), return_lift=30, drop_lift=30,
-                 approach_j3=0.0):
+                 approach_j3=0.0, drop_hover=15):
         self.arm, self.init = arm, list(init_pose)
         # 접근 자세: 어깨(J2)만 들면 팔 전체가 어깨를 축으로 돌아서, 먼 물체는 내려갈 때 앞으로 쓸며 대각선으로 박힘.
         # approach_j3 = -1 이면 어깨를 든 만큼 팔꿈치(J3)를 반대로 접어 팔뚝·그리퍼 방향을 유지 → 거의 수직으로 내려감
         self.approach_j3 = approach_j3
         self.drop_lift = drop_lift
+        self.drop_hover = drop_hover        # 놓는 자세보다 어깨(J2)를 이만큼 든 곳까지 먼저 가서 위에서 내려놓음
         self.return_order = tuple(return_order or ())
         self.return_lift = return_lift
         self.via = list(via_pose) if via_pose else None
@@ -494,7 +495,15 @@ class Picker:
                 steps.append(("들고 옮길 높이", a.write(pose, ms)))
             pose[0] = drop[0]
             steps.append(("색종이 쪽으로 회전", a.write(pose)))
-            steps.append(("버릴 위치 위로", a.write(list(drop[:5]) + [g])))
+            # 놓는 자세로 바로 가면 내려가면서 옮겨서 색종이 위 물체나 바닥을 쓸고 감 →
+            # 놓는 자세보다 조금 높은 곳(어깨 drop_hover만큼 듦)까지 옮긴 뒤 그 자리에서 내려놓기
+            dp = list(drop[:5]) + [g]
+            if self.drop_hover:
+                hov = list(dp)
+                hov[1] = self.safe_lift(dp, self.drop_hover)
+                if hov[1] - dp[1] >= 2:
+                    steps.append(("색종이 위 (조금 높게)", a.write(hov)))
+            steps.append(("버릴 위치로 내리기", a.write(dp, a.move_ms // 2 + 300)))
             steps.append(("놓기", [*map(int, drop[:5]), a.grip(a.grip_open)]))
             # 놓은 자리에서 바로 접으면 그리퍼가 작업 구역 위를 낮게 지나가 다른 물체와 부딪힘 →
             # 들어올 때 지나온 높은 자세로 먼저 되돌아가서 빠진 뒤 초기 자세로
@@ -845,7 +854,7 @@ def run_pick(detector_file="best.onnx", model_file="pixel_ik_cls.npz", camera="t
              class_rules=None, wrist_sign=1.0, wrist_offset=0.0, aspect_min=1.25,
              class_to_paper=None, paper_pixels=None, drop_file=DROP_FILE, paper_radius=None, auto_settle=1.0,
              max_picks=None, return_order=("J2up", "J3", "J1", "J2=100", "J4", "J2"), return_lift=30,
-             paper_pix_file=PAPER_PIX_FILE, paper_size_cm=6.0, paper_margin_cm=1.0, drop_lift=30,
+             paper_pix_file=PAPER_PIX_FILE, paper_size_cm=6.0, paper_margin_cm=1.0, drop_lift=30, drop_hover=15,
              pick_order="near", max_tries=2, empty_checks=3, give_up_tries=4, approach_j3=0.0, last_classes=()):
     import collections
     import ipywidgets as widgets
@@ -860,7 +869,7 @@ def run_pick(detector_file="best.onnx", model_file="pixel_ik_cls.npz", camera="t
             print("※ 시연이 없어 %s 자세로 잡는 클래스: %s" % (ik.base_class, ", ".join(miss)))
     arm = Arm(grip_open, move_ms, approach_up)
     picker = Picker(arm, init_pose, via_pose, grip_close, hold_after_grasp, return_order, return_lift, drop_lift,
-                    approach_j3)
+                    approach_j3, drop_hover)
     rules = dict(CLASS_RULES, **(class_rules or {}))
     c2p = dict(CLASS_TO_PAPER, **(class_to_paper or {}))
     papers = {k: tuple(v) for k, v in (paper_pixels or {}).items() if v}   # 설정 셀의 PAPERS
