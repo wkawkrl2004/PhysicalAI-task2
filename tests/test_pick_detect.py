@@ -277,7 +277,7 @@ def test_rotate_lift_and_cap(tmp_path):
     base, _, _ = ik.predict(u, v)
     arm_dir = pk.arm_direction(ik, u, v)
     det = {"cls": "vinyl", "center": (u, v), "aspect": 2.0}
-    rule = pk.CLASS_RULES["vinyl"]
+    rule = dict(pk.CLASS_RULES["vinyl"], rotate_lift=2, offset={})          # 손목 회전 들기만 따로 시험
     j0, _ = pk.plan_grasp(ik, det, u, v, rule, angle=arm_dir)               # 팔 방향과 나란함 → 회전·들기 없음
     assert abs(j0[1] - base[1]) < 1e-6 and abs(j0[4] - base[4]) < 1e-6
     j90, notes = pk.plan_grasp(ik, det, u, v, rule, angle=(arm_dir + 90) % 180)   # 90도 → J2 +2
@@ -342,3 +342,14 @@ def test_upright_yogurt_grips_near_rim(tmp_path):
     assert abs(j[0] - jn[0]) < 1e-6
     assert any("세워짐" in n for n in notes) and j[5] == 180
     assert abs(abs(j[4] - jn[4]) - 20) < 1e-6                                     # 70도 틀어짐 → 가까운 변으로 -20도만
+
+
+def test_vinyl_default_lower(tmp_path):
+    U, J = synth()
+    m = pt.PixelIKModel.train(U, J, mlp_kw=dict(epochs=200, patience=100), verbose=False)
+    ik = pk.PixelIK(m.save(str(tmp_path / "m.npz")))
+    u, v = U[0]
+    base, _, _ = ik.predict(u, v)
+    det = {"cls": "vinyl", "center": (u, v), "aspect": 1.0}                   # 회전 없음
+    j, notes = pk.plan_grasp(ik, det, u, v, pk.CLASS_RULES["vinyl"])
+    assert abs(j[1] - (base[1] - 2)) < 1e-6 and any("보정 J2 -2" in n for n in notes)

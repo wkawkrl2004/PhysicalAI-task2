@@ -519,7 +519,8 @@ CLASS_RULES = {
     #   눕힘(길쭉함): 긴 변에 맞춰 손목 회전, 몸통을 끝까지 닫아 쥠
     #   세움(위에서 정사각형 테두리): 회전축 쪽 테두리 가장자리를 집음 (몸통은 비어서 찌그러짐). 테두리가 높으면
     #   upright의 offset에 {"J2": +n}을 넣어 높여 잡기
-    "vinyl": dict(rotate=True, extra_close=5, drop=None, rotate_lift=2),     # 비닐: 가로/세로에 따라 잡히는 게 달라 손목 회전
+    "vinyl": dict(rotate=True, extra_close=5, drop=None, rotate_lift=1,      # 비닐: 가로/세로에 따라 잡히는 게 달라 손목 회전.
+                  offset={"J2": -2}),                                        #   얇아서 살짝 높으면 놓침 → 조금 내림
     "a4": dict(rotate=False, extra_close=10, drop=None, offset={"J2": -3}),  # 종이: 얇아서 1 cm 높으면 못 잡음 → 조금 더 내림
 }
 DEFAULT_RULE = dict(rotate=False, extra_close=5, drop=None)
