@@ -721,11 +721,12 @@ def tries_at(tried, det, px=30):
 
 
 def sort_candidates(dets, ik, class_to_paper, drop_poses, paper_pixels, radius=45, skip=(), half=None,
-                    order="near", tried=(), max_tries=None, give_up=None):
+                    order="near", tried=(), max_tries=None, give_up=None, last_classes=()):
     """자동 분리수거에서 집을 물체: 관절 모델 범위(경계) 안, 색종이 위가 아님, 놓을 색종이 자세가 있음.
     order="near": 회전축에서 가까운 순 (먼 물체를 집다가 앞의 물체를 건드리지 않게), "score": 점수 높은 순.
     tried: 지금까지 집은 자리 목록. 같은 자리를 max_tries번 이상 집은 물체는 맨 뒤로 (다른 물체를 다 처리한 뒤 다시),
-    give_up번 이상이면 아예 뺌. skip: 무조건 뺄 자리 목록."""
+    give_up번 이상이면 아예 뺌. skip: 무조건 뺄 자리 목록.
+    last_classes: 이 클래스들은 다른 물체를 다 집은 뒤에 (그 안에서는 같은 순서 규칙). 못 집어 미룬 물체보다는 먼저."""
     out = []
     for d in dets:
         paper = class_to_paper.get(d["cls"])
@@ -738,7 +739,7 @@ def sort_candidates(dets, ik, class_to_paper, drop_poses, paper_pixels, radius=4
         n = tries_at(tried, d)
         if give_up and n >= give_up:
             continue
-        out.append((bool(max_tries and n >= max_tries), d))
+        out.append(((bool(max_tries and n >= max_tries), d["cls"] in last_classes), d))
     if order == "score":
         out.sort(key=lambda t: (t[0], -t[1]["score"]))
     else:
@@ -845,7 +846,7 @@ def run_pick(detector_file="best.onnx", model_file="pixel_ik_cls.npz", camera="t
              class_to_paper=None, paper_pixels=None, drop_file=DROP_FILE, paper_radius=None, auto_settle=1.0,
              max_picks=None, return_order=("J2up", "J3", "J1", "J2=100", "J4", "J2"), return_lift=30,
              paper_pix_file=PAPER_PIX_FILE, paper_size_cm=6.0, paper_margin_cm=1.0, drop_lift=30,
-             pick_order="near", max_tries=2, empty_checks=3, give_up_tries=4, approach_j3=0.0):
+             pick_order="near", max_tries=2, empty_checks=3, give_up_tries=4, approach_j3=0.0, last_classes=()):
     import collections
     import ipywidgets as widgets
     from IPython.display import display
@@ -1049,7 +1050,7 @@ def run_pick(detector_file="best.onnx", model_file="pixel_ik_cls.npz", camera="t
                     time.sleep(0.05)
                 side, half, rad = paper_geom()
                 cands = sort_candidates(st["dets"], ik, c2p, drops, papers, rad, (), half, pick_order,
-                                        st["tried"], max_tries, give_up_tries)
+                                        st["tried"], max_tries, give_up_tries, tuple(last_classes or ()))
                 on, out, left = scene_counts(st["dets"], ik, c2p, papers, rad, half)
                 if not cands:
                     empty += 1                                  # 인식이 한두 번 놓칠 수 있어서 몇 번 확인하고 끝냄

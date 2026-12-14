@@ -315,6 +315,24 @@ def test_sort_near_first_and_scene_counts():
     assert pk.scene_counts(dets, IK(), pk.CLASS_TO_PAPER, papers, half=40) == (1, 1, 3)   # 완료 1, 제외 1, 남음 3
 
 
+def test_last_classes_after_others():
+    class IK:
+        u0, v0 = 300.0, 330.0
+
+        def in_range(self, u, v):
+            return True
+    d = lambda c, ctr: {"cls": c, "score": 0.9, "center": ctr, "box": (0, 0, 1, 1)}
+    dets = [d("vinyl", (300, 250)), d("yakult", (300, 200)), d("vinyl", (300, 150)), d("carton", (300, 100))]
+    drops = {"front": [0] * 5, "left": [0] * 5, "right": [0] * 5}
+    f = lambda **kw: [(x["cls"], x["center"][1]) for x in
+                      pk.sort_candidates(dets, IK(), pk.CLASS_TO_PAPER, drops, {}, **kw)]
+    assert f() == [("vinyl", 250), ("yakult", 200), ("vinyl", 150), ("carton", 100)]     # 그냥 거리순
+    assert f(last_classes=("vinyl",)) == [("yakult", 200), ("carton", 100), ("vinyl", 250), ("vinyl", 150)]
+    # 못 집어 미룬 물체는 비닐보다도 뒤
+    tried = [("yakult", 300, 200)] * 2
+    assert f(last_classes=("vinyl",), tried=tried, max_tries=2)[-1] == ("yakult", 200)
+
+
 def test_failed_objects_go_last_then_give_up():
     class IK:
         u0, v0 = 300.0, 330.0
